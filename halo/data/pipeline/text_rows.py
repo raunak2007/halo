@@ -19,6 +19,7 @@ from halo.data.conversation import (
     resolve_json_value,
 )
 from halo.data.pipeline.rejected_rows import build_rejection_row
+from halo.model_loading.tokenizer_backend import build_batch_encoder
 from halo.models.introspection.context_window import is_bounded_length
 
 _TEXT_RENDER_KNOBS = (
@@ -158,25 +159,27 @@ def build_text_row_processor(
     text_field: str = "text",
     append_eos: bool = True,
     truncate: bool = True,
-) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """Row map for raw-text (pretraining) documents: a trailing EOS per document so packing keeps boundaries, the typed
-    rejection row for empty text. ``truncate=False`` when packing leaves the overflow to the strategy (``bfd_split``
-    keeps it, ``bfd`` drops it)."""
+) -> Callable[[dict[str, list]], dict[str, list]]:
+    """Batched map (``batched=True``) for raw-text (pretraining) documents: a trailing EOS per document so packing keeps
+    boundaries. Empty text is dropped inside the map, so no rejection row or filter pass follows it. ``truncate=False``
+    when packing leaves the overflow to the strategy (``bfd_split`` keeps it, ``bfd`` drops it); the pack drops
+    ``attention_mask``, so only a truncated bake carries one."""
     eos_id = tokenizer.eos_token_id
+    add_eos = append_eos and eos_id is not None
+    # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
+    cap = max_length - 1 if add_eos else max_length
+    encode = build_batch_encoder(tokenizer)
 
-    def process_row(row: dict[str, Any]) -> dict[str, Any]:
-        text = row.get(text_field)
-        if not isinstance(text, str) or not text:
-            return build_rejection_row()
-        ids = tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"]
-        add_eos = append_eos and eos_id is not None
-        # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
+    def process_batch(batch: dict[str, list]) -> dict[str, list]:
+        texts = [text for text in batch[text_field] if isinstance(text, str) and text] if text_field in batch else []
+        rows = encode(texts) if texts else []
         if truncate:
-            cap = max_length - 1 if add_eos else max_length
-            if len(ids) > cap:
-                ids = ids[:cap]
+            rows = [ids[:cap] if len(ids) > cap else ids for ids in rows]
         if add_eos:
-            ids = ids + [eos_id]
-        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+            for ids in rows:
+                ids.append(eos_id)
+        if not truncate:
+            return {"input_ids": rows}
+        return {"input_ids": rows, "attention_mask": [[1] * len(ids) for ids in rows]}
 
-    return process_row
+    return process_batch

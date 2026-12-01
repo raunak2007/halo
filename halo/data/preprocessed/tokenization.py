@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 import torch
-from datasets import Dataset, Features
+from datasets import Dataset, Features, List, Value
 from jinja2 import TemplateError
 from PIL import UnidentifiedImageError
 from PIL.Image import DecompressionBombError
@@ -111,15 +111,18 @@ def _drop_rejected_rows(
     stage: str,
     cause: str,
     context: str,
+    original_len: int | None = None,
 ) -> Dataset:
-    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
-    original_len = len(tokenized)
-    tokenized = coordinated_filter(
-        tokenized,
-        is_valid_example,
-        desc=f"filtering {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-    )
+    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``.
+    ``original_len`` is the input's row count when the map already dropped its rejected rows: no filter pass runs."""
+    if original_len is None:
+        original_len = len(tokenized)
+        tokenized = coordinated_filter(
+            tokenized,
+            is_valid_example,
+            desc=f"filtering {split_name}",
+            num_proc=resolve_map_num_proc(config.num_proc),
+        )
     filtered_len = len(tokenized)
 
     if original_len > 0 and filtered_len == 0:
@@ -152,10 +155,19 @@ def _reject_fully_masked_labels(tokenized: Dataset, split_name: str) -> None:
         )
 
 
+def _text_map_kwargs(config: PreprocessingConfig) -> dict[str, Any]:
+    """The raw-text map is batched and drops empty rows itself; pinned features keep a worker whose batch is all empty
+    from inferring a ``null`` column."""
+    columns = {"input_ids": List(Value("int64"))}
+    if not config.pack_sequences:
+        columns["attention_mask"] = List(Value("int64"))
+    return {"batched": True, "features": Features(columns)}
+
+
 def _row_processor(
     config: PreprocessingConfig, tokenizer: PreTrainedTokenizer, eos_token_ids: frozenset[int] | None
 ) -> Callable:
-    """A packed raw-text artifact leaves the overflow to the strategy."""
+    """A packed raw-text artifact leaves the overflow to the strategy; the raw-text processor is batched."""
     if config.mode == "text":
         return build_text_row_processor(
             tokenizer=tokenizer,
@@ -231,6 +243,7 @@ def tokenize_dataset(
         eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
+    text_mode = config.mode == "text"
     tokenized = coordinated_map(
         dataset,
         _row_processor(config, tokenizer, eos_token_ids),
@@ -238,6 +251,7 @@ def tokenize_dataset(
         num_proc=resolve_map_num_proc(config.num_proc),
         # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
         remove_columns=list(dataset.column_names),
+        **(_text_map_kwargs(config) if text_mode else {}),
     )
     tokenized = _drop_rejected_rows(
         tokenized,
@@ -249,6 +263,7 @@ def tokenize_dataset(
             "assistant_message_template that does not match the rendered assistant turn"
         ),
         context=f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
+        original_len=len(dataset) if text_mode else None,
     )
     tokenized = _bake_labels(tokenized, tokenizer, config, split_name, eos_token_ids)
     _reject_fully_masked_labels(tokenized, split_name)

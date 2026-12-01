@@ -1,10 +1,16 @@
 """Pluggable text→ids backend for dataset tokenization: ``hf`` (default), or ``gigatoken`` (optional extra), a proxy
-encoding through gigatoken's Rust encoder after verifying on a probe set that both produce identical ids."""
+encoding through gigatoken's Rust encoder after verifying on a probe set that both produce identical ids. Also the
+batch encoder a raw-text bake runs, which skips the char offsets a fast tokenizer's ``__call__`` computes."""
 
 from __future__ import annotations
 
+import functools
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, get_args
+
+from transformers.tokenization_utils_base import PaddingStrategy, TruncationStrategy
+from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
@@ -141,3 +147,69 @@ def install_processor_backend(processor: Any, backend: str) -> Any:
         raise ValueError(f"tokenizer_backend={backend!r} requires a processor with a .tokenizer attribute.")
     processor.tokenizer = resolve_tokenizer_backend(tokenizer, backend)
     return processor
+
+
+# What ``__call__`` runs on a fast tokenizer down to its backend's ``encode_batch``; a subclass overriding one of them
+# may tokenize differently, so it keeps ``__call__``.
+_STOCK_ENCODE_METHODS = ("__call__", "_encode_plus", "set_truncation_and_padding", "_switch_to_input_mode")
+
+
+def _fast_encode_blocker(tokenizer: Any) -> str | None:
+    """Why ``tokenizer`` cannot encode through its backend's ``encode_batch_fast``, or ``None`` when it can."""
+    # type(), not isinstance(): the proxy spoofs __class__ to the wrapped type.
+    if type(tokenizer) is GigatokenTokenizerProxy:
+        return "the gigatoken backend encodes it"
+    if not isinstance(tokenizer, TokenizersBackend):
+        return f"{type(tokenizer).__name__} is not a fast (tokenizers) tokenizer"
+    overridden = [
+        name
+        for name in _STOCK_ENCODE_METHODS
+        if getattr(type(tokenizer), name, None) is not getattr(TokenizersBackend, name, None)
+    ]
+    if overridden:
+        return f"{type(tokenizer).__name__} overrides {', '.join(overridden)}"
+    if not hasattr(tokenizer.backend_tokenizer, "encode_batch_fast"):
+        return "the installed tokenizers has no encode_batch_fast"
+    return None
+
+
+def _encode_batch_fast(tokenizer: TokenizersBackend, texts: list[str]) -> list[list[int]]:
+    """``tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"]``: the backend state ``_encode_plus``
+    sets, then the same Rust encode without the char offsets ``__call__`` computes and drops."""
+    tokenizer.set_truncation_and_padding(
+        padding_strategy=PaddingStrategy.DO_NOT_PAD,
+        truncation_strategy=TruncationStrategy.DO_NOT_TRUNCATE,
+        max_length=None,
+        stride=0,
+        pad_to_multiple_of=None,
+        padding_side=None,
+    )
+    backend = tokenizer.backend_tokenizer
+    if backend.encode_special_tokens != tokenizer.split_special_tokens:
+        backend.encode_special_tokens = tokenizer.split_special_tokens
+    return [encoding.ids for encoding in backend.encode_batch_fast(texts, add_special_tokens=False)]
+
+
+def _encode_batch_call(tokenizer: PreTrainedTokenizer, texts: list[str]) -> list[list[int]]:
+    return tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"]
+
+
+def build_batch_encoder(tokenizer: PreTrainedTokenizer) -> Callable[[list[str]], list[list[int]]]:
+    """``texts`` → their ids without special tokens or truncation, as ``tokenizer(texts, add_special_tokens=False,
+    truncation=False)`` gives them. A stock fast tokenizer encodes through ``encode_batch_fast`` once the backend probes
+    give the same ids both ways; a mismatch raises. Any other tokenizer goes through ``__call__``."""
+    blocker = _fast_encode_blocker(tokenizer)
+    if blocker is not None:
+        logger.info("Encoding text through the tokenizer's __call__: %s.", blocker)
+        return functools.partial(_encode_batch_call, tokenizer)
+    encode = functools.partial(_encode_batch_fast, tokenizer)
+    probes = _equivalence_probes(tokenizer)
+    expected = [_encode_batch_call(tokenizer, [text])[0] for text in probes]
+    actual = encode(probes)
+    for text, want, got in zip(probes, expected, actual, strict=True):
+        if want != got:
+            raise ValueError(
+                f"encode_batch_fast diverges from the tokenizer's __call__ ({tokenizer.name_or_path}) on probe "
+                f"{text[:60]!r}: {want[:10]}... != {got[:10]}..."
+            )
+    return encode
