@@ -73,6 +73,19 @@ def test_non_fast_tokenizer_keeps_call():
     assert "not a fast" in tb._fast_encode_blocker(object())
 
 
+def test_call_path_calls_once_per_text():
+    """A tokenizer off the fast path may take only a string, as the per-row map gave it."""
+
+    class StringOnly:
+        def __call__(self, text, add_special_tokens=True, truncation=False):
+            assert isinstance(text, str)
+            return {"input_ids": [len(word) for word in text.split()]}
+
+    encode = tb.build_batch_encoder(StringOnly())
+    assert encode.func is tb._encode_batch_call
+    assert encode(["a bb", "ccc"]) == [[1, 2], [3]]
+
+
 def test_probe_mismatch_raises(tokenizer, monkeypatch):
     def off_by_one(tok, texts):
         return [[*ids, 0] for ids in _call_ids(tok, texts)]
@@ -121,3 +134,7 @@ def test_encoder_pickles_for_map_workers(tokenizer):
     encode = pickle.loads(pickle.dumps(tb.build_batch_encoder(tokenizer)))
     assert isinstance(encode, functools.partial)
     assert encode(TEXTS[:3]) == _call_ids(tokenizer, TEXTS[:3])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

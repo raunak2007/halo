@@ -191,7 +191,8 @@ def _encode_batch_fast(tokenizer: TokenizersBackend, texts: list[str]) -> list[l
 
 
 def _encode_batch_call(tokenizer: PreTrainedTokenizer, texts: list[str]) -> list[list[int]]:
-    return tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"]
+    # One call per text, as the per-row map made them: a tokenizer outside the fast path may take only a string.
+    return [tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"] for text in texts]
 
 
 def build_batch_encoder(tokenizer: PreTrainedTokenizer) -> Callable[[list[str]], list[list[int]]]:
