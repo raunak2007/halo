@@ -1,10 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 21.343,
- "load_s": 1.523,
+ "tokenize_s": 28.301,
+ "load_s": 2.537,
+ "cpu_seconds": 311.71,
+ "cgroup_cpu_seconds": null,
+ "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 103997880,
- "tokens_per_second": 4872801.313774187,
+ "tokens_per_second": 3674655.470571457,
  "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
  "batch_digests": {
   "0": [
@@ -407,7 +410,7 @@
  "digest_block_rows": 256,
  "input_rows": 100000,
  "sample": {
-  "path": "/tmp/reference/data/samples/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet",
+  "path": "/tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-2/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet",
   "file_sha256": "6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf"
  },
  "workers": 16,
@@ -452,7 +455,7 @@
  "tokenizer_backend": "hf",
  "max_length": 4096,
  "packing_strategy": "bfd",
- "halo_commit": "284097bbcad04b97dc6f549ab24b4d4a7cc975c0",
+ "halo_commit": "cef84fc6c4bd58139765e1896d5eab888dfd960b",
  "versions": {
   "python": "3.12.3",
   "transformers": "5.24.1",
@@ -463,5 +466,5 @@
  "world_size": null,
  "gpu_name": null,
  "script": "scripts/before_training/prepare_dataset.py",
- "config_sha256": "96f1f84e2cace6f888a7657ee1340baa8a179adb336e258ceabfbd4a9a2e420b"
+ "config_sha256": "5e3ae67508336eccbfbc344189edf00ea5ef64c7bf8097203029a055fe0428fa"
 }

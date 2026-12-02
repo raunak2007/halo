@@ -1,10 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 34.966,
- "load_s": 2.348,
+ "tokenize_s": 39.743,
+ "load_s": 2.386,
+ "cpu_seconds": 460.5,
+ "cgroup_cpu_seconds": null,
+ "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 103997880,
- "tokens_per_second": 2974296.1833751923,
+ "tokens_per_second": 2616747.1568688694,
  "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
  "batch_digests": {
   "0": [
@@ -407,7 +410,7 @@
  "digest_block_rows": 256,
  "input_rows": 100000,
  "sample": {
-  "path": "/tmp/reference/data/samples/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet",
+  "path": "/tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/base-3/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet",
   "file_sha256": "6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf"
  },
  "workers": 16,
@@ -463,5 +466,5 @@
  "world_size": null,
  "gpu_name": null,
  "script": "scripts/before_training/prepare_dataset.py",
- "config_sha256": "b51da90dc11c16370ac5ea28059d0a8911ace61b3b1debad0cafe69b1a84857c"
+ "config_sha256": "78d400d9198b5cdd9716bf7f0114c0d64887fee36e14a4bcce23fb30077180f0"
 }

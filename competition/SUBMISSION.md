@@ -24,11 +24,11 @@ A raw-text bake used to tokenize one document per `__call__`, then run a filter 
 <!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
 count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
 
-Measured with the reference kit (`compare.py run qwen3-4b-tokenization-cpu16 --base 2ffbfc15 --repeats 3`) on Modal, in the public Halo image hopper-1.3.0, CPU only: 16 map workers pinned to CPUs 0-15, the row's FineWeb-Edu sample with the Qwen3-4B-Instruct-2507 tokenizer, one discarded warm-up launch per side, 3 interleaved launches per side. No seed: the bake is deterministic.
+Measured with the reference kit (`compare.py run qwen3-4b-tokenization-cpu16 --base db5cca3f --repeats 3`, the kit at Halo's competition tip of Dec 2, whose clock takes in the tokenizer and sample loads) on Modal, in the public Halo image hopper-1.3.0, CPU only: 16 map workers pinned to CPUs 0-15, the row's FineWeb-Edu sample with the Qwen3-4B-Instruct-2507 tokenizer, one discarded warm-up launch per side, 3 interleaved launches per side. No seed: the bake is deterministic.
 
-- Whole sample: 2,948,979.2 → 4,872,801.3 text-tokens/s (median of 3 per side), 1.652x (+65.2%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit).
+- Whole sample: 2,616,747.2 → 3,674,655.5 text-tokens/s (median of 3 per side), 1.404x (+40.4%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit), cold_launches, whole_launch. The head's median saves 11.4 s in the clock.
 
-`result.json` and each launch's log and recording are in `competition/results/qwen3-4b-tokenization-cpu16/`.
+`result.json` and each launch's log and recording are in `competition/results/qwen3-4b-tokenization-cpu16/`. Two earlier runs of the same fast path under the Dec 1 kit, whose clock covered the tokenize stage alone, are beside them: 1.652x (`earlier-284097bb/`) and 1.449x (`earlier-b196c17b/`).
 
 ## How to reproduce
 
@@ -38,7 +38,7 @@ python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu
 
 <!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
 
-No GPU: a CPU-only row (the manifest says 1 GPU, as the README asks for a tokenization row). Measured on a Modal CPU container with 20 vCPU requested and 16 pinned; Modal does not expose the CPU model. The command takes about 3 minutes from an empty scratch root and HF cache (128 s measured), the model download and data build included.
+No GPU: a CPU-only row (the manifest says 1 GPU, as the README asks for a tokenization row). Measured on a Modal CPU container with 20 vCPU requested and 16 pinned; Modal does not expose the CPU model. The command takes about 3 minutes from an empty scratch root and HF cache (128 s measured with the Dec 1 kit), the model download and data build included.
 
 ## What it builds on
 

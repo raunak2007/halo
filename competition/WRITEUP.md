@@ -6,14 +6,15 @@ Code: https://github.com/raunak2007/halo/tree/work
 
 ## Result
 
-On the reference row, our change speeds up Halo's tokenize stage by **1.45x to 1.65x** across two Modal hosts. The token IDs are identical to the base commit, bit for bit.
+On the reference row, our change speeds up Halo's tokenize stage by **1.40x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
 
-| run | base `2ffbfc15`, text-tokens/s (3 launches) | this change, text-tokens/s (3 launches) | speedup (medians) |
+| run | base, text-tokens/s (3 launches) | this change, text-tokens/s (3 launches) | speedup (medians) |
 |---|---|---|---|
-| final commit `284097bb` | 2.73 M, 2.95 M, 2.97 M | 4.49 M, 4.87 M, 5.04 M | 1.652x |
-| earlier commit `b196c17b` | 4.45 M, 4.42 M, 4.41 M | 6.59 M, 6.40 M, 6.24 M | 1.449x |
+| submitted: `cef84fc6` vs base `db5cca3f`, Dec 2 kit | 2.28 M, 2.64 M, 2.62 M | 3.68 M, 3.68 M, 3.64 M | **1.404x** |
+| earlier: `284097bb` vs `2ffbfc15`, Dec 1 kit | 2.73 M, 2.95 M, 2.97 M | 4.49 M, 4.87 M, 5.04 M | 1.652x |
+| earlier: `b196c17b` vs `2ffbfc15`, Dec 1 kit | 4.45 M, 4.42 M, 4.41 M | 6.59 M, 6.40 M, 6.24 M | 1.449x |
 
-Both commits run the same fast path. The final commit only changed the fallback for tokenizers that can't take it. The hosts differed a lot: the final run's container was slower and noisier (the kit's noise margin was 21.9% against 6.7%), so read the spread as host variance, not as a better change. The manifest reports the final commit's run, as the rules ask. The kit's `inputs` and `batch_digests` checks passed on every launch of both runs.
+All three runs measure the same fast path. The Dec 2 kit also counts loading the tokenizer and the sample in the clock, which our change leaves alone, so its ratio is lower; the head still saves 11.4 s per launch. That run also passed the kit's newer checks (cold launches, whole launch, CPU time within the pinned CPUs). The two Dec 1 runs differ by host: Modal containers vary, and the 1.652x run had a 21.9% noise margin against 3.7% for the submitted one. The manifest reports the submitted run.
 
 ## What was slow
 
@@ -39,10 +40,10 @@ Safety: at startup, the encoder runs the backend's probe texts through both path
 We used Halo's reference kit, unmodified:
 
 ```bash
-python scripts/benchmarks/reference/compare.py run qwen3-4b-tokenization-cpu16 --base 2ffbfc15639dc288163214618e17a2e76d63c1fa --repeats 3
+python scripts/benchmarks/reference/compare.py run qwen3-4b-tokenization-cpu16 --base db5cca3f2f529557a50dc9c76d116469dfbbdb32 --repeats 3
 ```
 
-The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches. Every launch was a cold run over the whole pinned sample. The clock covers only the tokenize stage (`tokenize_dataset`), not the data load. `result.json` and each launch's log are in `competition/results/qwen3-4b-tokenization-cpu16/`, and the earlier run's are in its `earlier-b196c17b/` folder.
+The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches. Every launch was a cold run over the whole pinned sample. The clock covers only the tokenize stage (`tokenize_dataset`), not the data load. `result.json` and each launch's log are in `competition/results/qwen3-4b-tokenization-cpu16/`, and the earlier runs' are in `earlier-284097bb/` and `earlier-b196c17b/`.
 
 To reproduce one launch (about 3 minutes from empty caches, download included):
 
