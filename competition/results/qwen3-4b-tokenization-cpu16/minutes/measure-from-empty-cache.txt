@@ -1,0 +1,33 @@
+== machine
+CPU(s):              36
+Model name:          unknown
+Thread(s) per core:  1
+Socket(s):           1
+20
+[compare] scratch root /tmp/reference (from REF_ROOT)
+{
+ "repo": "HuggingFaceFW/fineweb-edu",
+ "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+ "file": "sample/10BT/000_00000.parquet",
+ "rows": 100000,
+ "columns": [
+  "id",
+  "text"
+ ],
+ "file_sha256": "6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf",
+ "text_sha256": "387c4828c71b4461d730216b73216f3bd748445a3dada02bd49e5a1d554933c5"
+}
+12/02/2026 03:45:13 - WARNING - huggingface_hub.utils._http - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[compare] launch log /tmp/reference/measure/qwen3-4b-tokenization-cpu16/sample/launch.log
+[compare] one launch, no warm-up, and this launch does not know whether the kernel caches are warm: the first launch in a fresh container compiles kernels inside its measured steps too, so read a second one
+[compare] qwen3-4b-tokenization-cpu16 whole sample tree in /tmp/reference/measure/qwen3-4b-tokenization-cpu16/sample
+REFERENCE_RESULT {"row":"qwen3-4b-tokenization-cpu16","point":null,"unit":"text-tokens/s","rate":4980421.4251593985,"seconds":48.0,"batch_digests_sha256":"ad71cb432b21c683527c215f20412e6955248e7f7cf0c1723f3eb524f0438446","tokenizer_sha256":"41e00eccf531cffc2e562d38bdd879d41e5044ea279af5b73c6a32aabcc8fe04","sample_sha256":"6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf","workers":16,"cpus_pinned":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"digest_columns":["input_ids"],"world_size":null,"gpu_name":null,"data_sha256":{"text_sha256":"387c4828c71b4461d730216b73216f3bd748445a3dada02bd49e5a1d554933c5","file_sha256":"6c28be092469c33d983d50786511908b4a77261e8dda3c677e8c2d04f1889bcf"},"kit":{"scripts/benchmarks/reference/compare.py":"e3eb61ee95a1f9976fe4c6fa3c48e31bfaa6fee0a0739c854438d6dcb4cbeaf2","scripts/benchmarks/reference/rows.py":"760f881f23db1ede9c0a21708ca598f7cda6d32f4bcecda1d50ce3fcf8c19940","scripts/benchmarks/reference/provenance.py":"936abff5c178d978b378aed7ce4ba600810cd8bbc6defe8cb1c5a99e424a5c8b","scripts/benchmarks/reference/launching.py":"64df16b407aae775ebebaab3652105cae1c18a2d09a74da834053cd134acc0a2","scripts/benchmarks/reference/judging.py":"9c264a14fd3ab4725260dfc571d1169556bf2efd1415e9d5411c67b224b3ef0d","scripts/benchmarks/reference/recording.py":"16f0219325679e378c1dd8e7b9c495f4e874fce2b499f6d552c6ff5c43579ec8","scripts/benchmarks/reference/data.py":"6612ccef1a3e1f726aaf0b6d9534cae97c51023ac8757ce21a0f581508c74ef8","scripts/benchmarks/reference/canonical.py":"334a061279052b0dcccd49f5812c45c4071773c7648d0c2396c847d108c415ec","scripts/benchmarks/reference/preference_data.py":"c7ba841ee4e64ef36878e51173814565fc6e4b5efada06509e70ab75fbfa29e8","scripts/benchmarks/reference/labelled_data.py":"5f805ca7d197b885c8a89590a7e0ab9441c137e8d6f9771527d6178c18db50bc","scripts/benchmarks/reference/rollouts.py":"94ac934bc24f882aed3ab40bf56e43b8715d9045ec13da1824cb1867c8875a47","scripts/benchmarks/reference/preparation.py":"87d0078ca92f6e325ff0c24ee74c8b5c9f8353a07e3cd306bf5de746d509f413","scripts/benchmarks/reference/rl_metrics.py":"42f6de184b6e1bc6ca88806fdbfbe95035e30c7a191ad3b22b329425c3470f65","scripts/benchmarks/reference/rows.yaml":"8e7d7a824e3634ca58bef528485d2b064b61a607b64bbaee5ac2d7fe969fe79c","tests/common/equivalence/revisions.py":"34a84b78f94219ccbb5ab2322cba199fb55440cf31d5eed713fb4a019c9def56","tests/common/ports.py":"d16162ddf249b2407162d50b7ef5f47e7e6e5f07b422445e16ef374e32973507","scripts/benchmarks/reference/configs/preparation-fineweb-edu.yaml":"c013adb6f4eb5ad3ef6599ed04ff7f56849ee04d990d229f94cee8b86e82e3b6"}}
+== run.command wall seconds from empty scratch and HF cache: 128
+/usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
+  _cpu_device_warning()
+
+Fetching 7 files:   0%|          | 0/7 [00:00<?, ?it/s]Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+Fetching 7 files:  14%|█▍        | 1/7 [00:00<00:00,  7.05it/s]
+Fetching 7 files:  86%|████████▌ | 6/7 [00:00<00:00, 19.11it/s]
+Fetching 7 files: 100%|██████████| 7/7 [00:00<00:00,  7.88it/s]
