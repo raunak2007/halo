@@ -167,8 +167,8 @@ writeup: "https://huggingface.co/spaces/raunak2007/halo-tokenization"         # 
                     # a "Platforms used" section.
 artifacts: ["competition/results/qwen3-4b-tokenization-cpu16/"]       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: "Text mode (raw-text / pretraining bakes) with a fast HF tokenizer only. Chat, prompt-completion and preference bakes still run one __call__ per row, as do slow tokenizers, tokenizers whose class overrides an encode method, and the gigatoken backend. A truncated (unpacked) bake still builds attention_mask."     # free form: where it does not help, what it costs, what you did not test
+notes: "Chat-mode bakes are batched too (commit 981fcdbf). This is outside the measured raw-text row, whose code path it leaves as it was: on 20k UltraChat rows the digests match the base commit and the bake takes 12.1s against 14.3s on 16 workers (about 1.18x, not an official kit row)."           # free form: anything else the judges should know
+limitations: "Raw-text (pretraining) and chat bakes with a fast HF tokenizer only. Prompt-completion and preference bakes still run one __call__ per row, as do slow tokenizers, tokenizers whose class overrides an encode method, the gigatoken backend, and chat tokenizers with model inputs beyond input_ids and attention_mask. The SFT startup map keeps the per-row processor. A truncated (unpacked) bake still builds attention_mask."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

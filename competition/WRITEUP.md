@@ -32,6 +32,7 @@ A packed bake also built an all-ones `attention_mask` per row, which packing dis
 - `halo/data/pipeline/text_rows.py`: the raw-text map is batched. It drops empty documents inside the map, so the separate filter pass is gone for this mode.
 - `halo/model_loading/tokenizer_backend.py`: a new `build_batch_encoder`. For a stock fast tokenizer, it sets the same backend state `__call__` sets (truncation and padding off, `encode_special_tokens`) and then calls the backend's `encode_batch_fast`, which is the same Rust encode without the offsets.
 - `halo/data/preprocessed/tokenization.py`: wires the batched map in, and stops emitting `attention_mask` for packed bakes.
+- Chat bakes (not part of the measured row): the chat-mode map is batched the same way. It renders every conversation in a batch, encodes the renders together through the same probe-checked batch encoder (with the `add_special_tokens` and leading-BOS handling `tokenize_rendered` derives from the tokenizer), then closes the final assistant turn and rejects over-length rows as before. On 20k UltraChat rows the `input_ids`, `attention_mask` and `labels` digests match the base commit with Qwen3's tokenizer and with Llama-3.2's BOS-prepending one; the bake took 12.1s against 14.3s on 16 workers (about 1.18x, medians of 3, one Modal container; not an official kit row).
 
 Safety: at startup, the encoder runs the backend's probe texts through both paths and raises if any token differs. It never falls back silently. Anything it can't vouch for keeps `__call__` and logs why: slow tokenizers, subclasses that override an encode method, and the gigatoken backend. `tests/cpu/model_loading/test_batch_encoder.py` covers the equivalence, the fallbacks and the divergence error. Before the official run, we checked the change on all six of the track's tokenizers and got the same digest as the base.
 
@@ -68,6 +69,6 @@ aorfevre's commit ["data: decide rejected rows on Arrow batches"](https://github
 
 ## Limits
 
-- Text mode with a fast HF tokenizer only. Chat, prompt-completion and preference bakes still call `__call__` once per row, and so do slow tokenizers, overriding subclasses and the gigatoken backend.
+- Raw-text and chat bakes with a fast HF tokenizer only. Prompt-completion and preference bakes still call `__call__` once per row, and so do slow tokenizers, overriding subclasses, the gigatoken backend, and chat tokenizers with model inputs beyond `input_ids` and `attention_mask`. The SFT startup map keeps the per-row processor.
 - An unpacked (truncated) bake still builds `attention_mask`.
 - Modal doesn't expose the CPU model, so the hardware is described as the container we requested.
