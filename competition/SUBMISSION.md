@@ -26,7 +26,7 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 Measured with the reference kit (`compare.py run qwen3-4b-tokenization-cpu16 --base 2ffbfc15 --repeats 3`) on Modal, in the public Halo image hopper-1.3.0, CPU only: 16 map workers pinned to CPUs 0-15, the row's FineWeb-Edu sample with the Qwen3-4B-Instruct-2507 tokenizer, one discarded warm-up launch per side, 3 interleaved launches per side. No seed: the bake is deterministic.
 
-- Whole sample: 4,416,004.5 → 6,397,038.0 text-tokens/s (median of 3 per side), 1.449x (+44.9%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit).
+- Whole sample: 2,948,979.2 → 4,872,801.3 text-tokens/s (median of 3 per side), 1.652x (+65.2%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit).
 
 `result.json` and each launch's log and recording are in `competition/results/qwen3-4b-tokenization-cpu16/`.
 

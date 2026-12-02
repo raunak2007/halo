@@ -1,10 +1,10 @@
 {
  "mode": "tokenization",
- "tokenize_s": 23.351,
- "load_s": 1.452,
+ "tokenize_s": 38.131,
+ "load_s": 2.013,
  "tokenized_rows": 100000,
  "total_tokens": 103997880,
- "tokens_per_second": 4453709.099076625,
+ "tokens_per_second": 2727392.3587189773,
  "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
  "batch_digests": {
   "0": [

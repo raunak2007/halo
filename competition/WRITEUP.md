@@ -6,14 +6,14 @@ Code: https://github.com/raunak2007/halo/tree/work
 
 ## Result
 
-On the reference row, our change takes Halo's tokenize stage from 4.42 M to 6.40 M text-tokens per second: **1.449x (+44.9%)**. The token IDs are identical to the base commit, bit for bit.
+On the reference row, our change speeds up Halo's tokenize stage by **1.45x to 1.65x** across two Modal hosts. The token IDs are identical to the base commit, bit for bit.
 
-| | base `2ffbfc15` | this change |
-|---|---|---|
-| text-tokens/s (median of 3) | 4,416,004.5 | 6,397,038.0 |
-| the 3 launches | 4.45 M, 4.42 M, 4.41 M | 6.59 M, 6.40 M, 6.24 M |
+| run | base `2ffbfc15`, text-tokens/s (3 launches) | this change, text-tokens/s (3 launches) | speedup (medians) |
+|---|---|---|---|
+| final commit `284097bb` | 2.73 M, 2.95 M, 2.97 M | 4.49 M, 4.87 M, 5.04 M | 1.652x |
+| earlier commit `b196c17b` | 4.45 M, 4.42 M, 4.41 M | 6.59 M, 6.40 M, 6.24 M | 1.449x |
 
-The kit's `inputs` and `batch_digests` checks passed on every launch. The slowest launch of the change is still 1.40x the fastest launch of the base.
+Both commits run the same fast path. The final commit only changed the fallback for tokenizers that can't take it. The hosts differed a lot: the final run's container was slower and noisier (the kit's noise margin was 21.9% against 6.7%), so read the spread as host variance, not as a better change. The manifest reports the final commit's run, as the rules ask. The kit's `inputs` and `batch_digests` checks passed on every launch of both runs.
 
 ## What was slow
 
@@ -42,7 +42,7 @@ We used Halo's reference kit, unmodified:
 python scripts/benchmarks/reference/compare.py run qwen3-4b-tokenization-cpu16 --base 2ffbfc15639dc288163214618e17a2e76d63c1fa --repeats 3
 ```
 
-The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches. Every launch was a cold run over the whole pinned sample. The clock covers only the tokenize stage (`tokenize_dataset`), not the data load. `result.json` and each launch's log are in `competition/results/qwen3-4b-tokenization-cpu16/`.
+The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches. Every launch was a cold run over the whole pinned sample. The clock covers only the tokenize stage (`tokenize_dataset`), not the data load. `result.json` and each launch's log are in `competition/results/qwen3-4b-tokenization-cpu16/`, and the earlier run's are in its `earlier-b196c17b/` folder.
 
 To reproduce one launch (about 3 minutes from empty caches, download included):
 
@@ -58,7 +58,7 @@ python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu
 
 ## Platforms used
 
-- **Modal**: all official measurement. One CPU container (20 vCPU requested, 16 pinned workers) ran the reference kit in the public Halo image; a second, short job timed the reproduce command from empty caches. About 25 minutes of compute in total. Scripts: a Modal function that mounts the checkout and runs the kit on the container's local disk.
+- **Modal**: all official measurement. One CPU container (20 vCPU requested, 16 pinned workers) ran the reference kit in the public Halo image; a second, short job timed the reproduce command from empty caches. A few short CPU jobs in total, on the starter plan's monthly credit. Scripts: a Modal function that mounts the checkout and runs the kit on the container's local disk.
 - A MacBook Air for development and the early equivalence checks (not used for any reported number).
 
 ## Credit
