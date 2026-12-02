@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The raw-text batch encoder: a stock fast tokenizer encodes through ``encode_batch_fast`` with the ids ``__call__``
-gives, anything else keeps ``__call__``, and a probe mismatch raises."""
+"""The batch encoders: a stock fast tokenizer encodes through ``encode_batch_fast`` with the ids ``__call__`` gives,
+anything else keeps ``__call__``, and a probe mismatch raises; a chat bake's batched rows equal the per-row ones."""
 
 import functools
 import pickle
@@ -8,10 +8,13 @@ import pickle
 import pytest
 from datasets import Dataset
 
+from halo.data import chat_render
+from halo.data.chat_render import build_rendered_encoder, tokenize_rendered
+from halo.data.pipeline.text_rows import build_chat_batch_processor, build_chat_row_processor
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.tokenization import tokenize_dataset
 from halo.model_loading import tokenizer_backend as tb
-from tests.common.models import QWEN3_0_6B
+from tests.common.models import MINISTRAL_3_3B, QWEN3_0_6B, ZAYA_8B
 from tests.common.tokenizers import load_cached_tokenizer
 
 TEXTS = [
@@ -87,7 +90,7 @@ def test_call_path_calls_once_per_text():
 
 
 def test_probe_mismatch_raises(tokenizer, monkeypatch):
-    def off_by_one(tok, texts):
+    def off_by_one(tok, texts, add_special_tokens):
         return [[*ids, 0] for ids in _call_ids(tok, texts)]
 
     monkeypatch.setattr(tb, "_encode_batch_fast", off_by_one)
@@ -134,6 +137,62 @@ def test_encoder_pickles_for_map_workers(tokenizer):
     encode = pickle.loads(pickle.dumps(tb.build_batch_encoder(tokenizer)))
     assert isinstance(encode, functools.partial)
     assert encode(TEXTS[:3]) == _call_ids(tokenizer, TEXTS[:3])
+
+
+# A tokenizer that owns nothing (Qwen3), one whose post-processor prepends BOS (Ministral) and one that appends a
+# suffix (Zaya): the three branches of tokenize_rendered.
+SPECIALS_FAMILIES = [QWEN3_0_6B, MINISTRAL_3_3B, ZAYA_8B]
+CONVERSATIONS = [
+    [{"role": "user", "content": "What is 2 + 2?"}, {"role": "assistant", "content": "4."}],
+    [
+        {"role": "user", "content": "Ünïcodé 🚀 and <|im_end|> in text"},
+        {"role": "assistant", "content": " spaced  out "},
+    ],
+    [{"role": "user", "content": "long " * 400}, {"role": "assistant", "content": "ok"}],
+    [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": "c"},
+        {"role": "assistant", "content": "d"},
+    ],
+]
+
+
+@pytest.mark.parametrize("name", SPECIALS_FAMILIES)
+def test_encoder_with_special_tokens_matches_call(name):
+    tok = load_cached_tokenizer(name)
+    encode = tb.build_batch_encoder(tok, add_special_tokens=True)
+    assert encode(TEXTS) == tok(TEXTS, add_special_tokens=True, truncation=False)["input_ids"]
+
+
+@pytest.mark.parametrize("name", SPECIALS_FAMILIES)
+def test_rendered_encoder_matches_tokenize_rendered(name):
+    tok = load_cached_tokenizer(name)
+    texts = [tok.apply_chat_template(messages, tokenize=False) for messages in CONVERSATIONS]
+    expected = [dict(tokenize_rendered(tok, text, truncation=False, padding=False)) for text in texts]
+    encode = build_rendered_encoder(tok)
+    assert encode.func is chat_render._tokenize_rendered_batch
+    assert encode(texts) == expected
+
+
+def test_rendered_encoder_keeps_call_for_other_model_inputs(tokenizer, monkeypatch):
+    monkeypatch.setattr(tokenizer, "model_input_names", ["input_ids", "token_type_ids", "attention_mask"])
+    assert build_rendered_encoder(tokenizer).func is chat_render._tokenize_rendered_each
+
+
+@pytest.mark.parametrize("name", SPECIALS_FAMILIES)
+def test_chat_batch_processor_emits_the_row_processor_rows(name):
+    """Same rows, the over-length one as the same rejection row, the open last turn closed the same way."""
+    tok = load_cached_tokenizer(name)
+    eos_token_ids = frozenset({tok.eos_token_id})
+    knobs = {"tokenizer": tok, "max_length": 256, "conversation_field": "messages", "eos_token_ids": eos_token_ids}
+    rows = [{"messages": messages, "id": index} for index, messages in enumerate(CONVERSATIONS)]
+    process_row = build_chat_row_processor(**knobs)
+    expected = [dict(process_row(row)) for row in rows]
+    columns = {"messages": [row["messages"] for row in rows], "id": [row["id"] for row in rows]}
+    batch = build_chat_batch_processor(**knobs)(columns)
+    assert [dict(zip(batch, values, strict=True)) for values in zip(*batch.values(), strict=True)] == expected
+    assert expected[2]["attention_mask"] == [0], "precondition: the long row is over max_length"
 
 
 if __name__ == "__main__":

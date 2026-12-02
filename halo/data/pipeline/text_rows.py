@@ -7,10 +7,12 @@ from typing import Any
 from transformers import PreTrainedTokenizer
 
 from halo.data.chat_render import (
+    build_rendered_encoder,
     render_chat_template,
     render_conversation,
     tokenize_rendered,
     tokenize_training_conversation,
+    tokenize_training_conversations,
 )
 from halo.data.conversation import (
     TEMPLATE_COLUMN_KNOBS,
@@ -151,6 +153,47 @@ def build_chat_row_processor(
         return tokenized
 
     return process_row
+
+
+def build_chat_batch_processor(
+    tokenizer: PreTrainedTokenizer,
+    max_length: int,
+    conversation_field: str,
+    system_prompt: str | None = None,
+    model_supports_system_role: bool = True,
+    interleaved_thinking: bool = False,
+    tools_field: str | None = None,
+    reasoning_effort_field: str | None = None,
+    *,
+    eos_token_ids: frozenset[int],
+) -> Callable[[dict[str, list]], dict[str, list]]:
+    """Batched map (``batched=True``) emitting the training rows :func:`build_chat_row_processor` emits: a batch's
+    renders encode together (:func:`build_rendered_encoder`), and a row over ``max_length`` becomes the typed
+    rejection row."""
+    none_example = build_rejection_row(tokenizer, truncation=True, padding=False, max_length=max_length)
+    tokenize_rows = functools.partial(
+        tokenize_training_conversations,
+        tokenizer,
+        eos_token_ids=eos_token_ids,
+        encode_rendered=build_rendered_encoder(tokenizer),
+        conversation_field=conversation_field,
+        system_prompt=system_prompt,
+        model_supports_system_role=model_supports_system_role,
+        interleaved_thinking=interleaved_thinking,
+        tools_field=tools_field,
+        reasoning_effort_field=reasoning_effort_field,
+    )
+
+    def process_batch(batch: dict[str, list]) -> dict[str, list]:
+        rows = [dict(zip(batch, values, strict=True)) for values in zip(*batch.values(), strict=True)]
+        conversations = [resolve_json_value(row[conversation_field]) for row in rows]
+        encodings = [
+            encoded if len(encoded["input_ids"]) <= max_length else none_example.copy()
+            for encoded in tokenize_rows(conversations, rows)
+        ]
+        return {column: [encoded[column] for encoded in encodings] for column in none_example}
+
+    return process_batch
 
 
 def build_text_row_processor(

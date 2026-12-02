@@ -23,7 +23,7 @@ from halo.data.completion_spans import (
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
 from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map, resolve_map_num_proc
 from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
-from halo.data.pipeline.text_rows import build_chat_row_processor, build_text_row_processor, text_render_kwargs
+from halo.data.pipeline.text_rows import build_chat_batch_processor, build_text_row_processor, text_render_kwargs
 from halo.data.pipeline.vlm_rows import build_vlm_history
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.turn_markers import resolve_eos_token_ids, tokenize_response_template
@@ -155,9 +155,11 @@ def _reject_fully_masked_labels(tokenized: Dataset, split_name: str) -> None:
         )
 
 
-def _text_map_kwargs(config: PreprocessingConfig) -> dict[str, Any]:
-    """The raw-text map is batched and drops empty rows itself; pinned features keep a worker whose batch is all empty
-    from inferring a ``null`` column."""
+def _map_kwargs(config: PreprocessingConfig) -> dict[str, Any]:
+    """Both maps are batched. The raw-text map drops empty rows itself, so pinned features keep a worker whose batch is
+    all empty from inferring a ``null`` column; a chat batch always emits a typed row per input."""
+    if config.mode != "text":
+        return {"batched": True}
     columns = {"input_ids": List(Value("int64"))}
     if not config.pack_sequences:
         columns["attention_mask"] = List(Value("int64"))
@@ -167,7 +169,7 @@ def _text_map_kwargs(config: PreprocessingConfig) -> dict[str, Any]:
 def _row_processor(
     config: PreprocessingConfig, tokenizer: PreTrainedTokenizer, eos_token_ids: frozenset[int] | None
 ) -> Callable:
-    """A packed raw-text artifact leaves the overflow to the strategy; the raw-text processor is batched."""
+    """A packed raw-text artifact leaves the overflow to the strategy; both processors are batched."""
     if config.mode == "text":
         return build_text_row_processor(
             tokenizer=tokenizer,
@@ -176,10 +178,9 @@ def _row_processor(
             append_eos=config.append_eos,
             truncate=not config.pack_sequences,
         )
-    return build_chat_row_processor(
+    return build_chat_batch_processor(
         tokenizer=tokenizer,
         max_length=config.max_length,
-        add_generation_prompt=False,
         eos_token_ids=eos_token_ids,
         **text_render_kwargs(config),
     )
@@ -243,7 +244,6 @@ def tokenize_dataset(
         eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
-    text_mode = config.mode == "text"
     tokenized = coordinated_map(
         dataset,
         _row_processor(config, tokenizer, eos_token_ids),
@@ -251,7 +251,7 @@ def tokenize_dataset(
         num_proc=resolve_map_num_proc(config.num_proc),
         # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
         remove_columns=list(dataset.column_names),
-        **(_text_map_kwargs(config) if text_mode else {}),
+        **_map_kwargs(config),
     )
     tokenized = _drop_rejected_rows(
         tokenized,
@@ -263,7 +263,7 @@ def tokenize_dataset(
             "assistant_message_template that does not match the rendered assistant turn"
         ),
         context=f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
-        original_len=len(dataset) if text_mode else None,
+        original_len=len(dataset) if config.mode == "text" else None,
     )
     tokenized = _bake_labels(tokenized, tokenizer, config, split_name, eos_token_ids)
     _reject_fully_masked_labels(tokenized, split_name)
