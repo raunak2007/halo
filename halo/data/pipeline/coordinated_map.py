@@ -9,10 +9,12 @@ import os
 import shutil
 import types
 import uuid
+import weakref
 from collections.abc import Callable
 from typing import Any
 
 import datasets
+import multiprocess
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -136,20 +138,46 @@ def _load_map_callable(payload: bytes, cache_key: str) -> Callable:
     return ForkingPickler.loads(payload)
 
 
+# The live multi-worker map callables, by cache key: a pool ``datasets`` forks inside the map, after the callable
+# exists, so each worker finds it in its copy of this process's memory and nothing is pickled or rebuilt.
+_FORK_INHERITED: weakref.WeakValueDictionary[str, "_PickledOnceCallable"] = weakref.WeakValueDictionary()
+
+
+def _inherited_map_callable(cache_key: str) -> Callable:
+    """The bare callable a forked worker inherited from the process that made the :class:`_PickledOnceCallable`."""
+    held = _FORK_INHERITED.get(cache_key)
+    if held is None:
+        raise RuntimeError(
+            f"The map callable for {cache_key} was pickled for a forked pool worker, but this process holds no "
+            "copy of it: it was not forked from the process that made it."
+        )
+    return held._fn
+
+
+def _pool_forks() -> bool:
+    """Whether the pool ``datasets`` opens for a multi-worker map (``multiprocess.Pool``) forks its workers."""
+    return multiprocess.get_start_method() == "fork"
+
+
 class _PickledOnceCallable:
     """A multi-worker map callable that pickles itself once: ``datasets`` pickles the callable into each task serially,
-    about a second each for a captured tokenizer. ``cache_key`` rides along so the fingerprint ``datasets`` takes of
+    about a second each for a captured tokenizer. Under fork it pickles only its cache key, and each worker takes the
+    callable from its copy of this process's memory (``_FORK_INHERITED``). ``cache_key`` rides along so the fingerprint ``datasets`` takes of
     the bytes, which hold no helper's source, changes with the cache name."""
 
     def __init__(self, fn: Callable, fn_kwargs: dict | None, cache_key: str):
         self._fn = functools.partial(fn, **fn_kwargs) if fn_kwargs else fn
         self._cache_key = cache_key
         self._payload: bytes | None = None
+        if _pool_forks():
+            _FORK_INHERITED[cache_key] = self
 
     def __call__(self, *args, **kwargs):
         return self._fn(*args, **kwargs)
 
     def __reduce__(self):
+        if _FORK_INHERITED.get(self._cache_key) is self and _pool_forks():
+            return _inherited_map_callable, (self._cache_key,)
         if self._payload is None:
             # The pickler the pool's task queue uses, so a worker rebuilds what a per-task pickle would carry.
             self._payload = bytes(ForkingPickler.dumps(self._fn))
