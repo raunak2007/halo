@@ -7,6 +7,7 @@ import functools
 import pickle
 
 import numpy as np
+import pyarrow as pa
 import pytest
 from datasets import Dataset
 
@@ -114,7 +115,7 @@ def test_gigatoken_arrow_rows_equal_the_list_rows(tokenizer, monkeypatch, split_
 @needs_gigatoken
 @pytest.mark.parametrize("num_proc", [1, 3])
 def test_native_text_bake_writes_the_map_rows(tokenizer, monkeypatch, tmp_path, num_proc):
-    """A packed gigatoken bake in forked workers of its own bakes the rows, order and features of the map."""
+    """A packed gigatoken bake in one call over the column bakes the rows, order and features of the map."""
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path))
     texts = [f"document {index} " * (index % 50 + 1) for index in range(300)] + ["", None, "last"]
     dataset = Dataset.from_dict({"text": texts})
@@ -125,9 +126,21 @@ def test_native_text_bake_writes_the_map_rows(tokenizer, monkeypatch, tmp_path, 
     original = tokenization.native_text_bake
     monkeypatch.setattr(tokenization, "native_text_bake", lambda *a, **k: calls.append(1) or original(*a, **k))
     native = tokenize_dataset(dataset, tokenizer, config)
-    assert calls and native.cache_files
+    assert calls
     assert native.features == mapped.features
     assert native["input_ids"] == mapped["input_ids"]
+
+
+@needs_gigatoken
+@pytest.mark.parametrize("threads", [1, 4, 64])
+def test_arrow_strings_encode_as_the_list_rows(tokenizer, monkeypatch, threads):
+    """Rows from an Arrow array's buffers, a sliced one and a large_string one included, equal the list path's."""
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    encode = tb.build_batch_encoder(tokenizer)
+    texts = [f"{text} {index}" for index in range(40) for text in TEXTS]
+    expected = encode.encode_with_eos(texts[3:], 7).to_pylist()
+    for strings in (pa.array(texts)[3:], pa.array(texts[3:], type=pa.large_string())):
+        assert encode.encode_strings_with_eos(strings, 7, threads).to_pylist() == expected
 
 
 @needs_gigatoken

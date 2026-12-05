@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
@@ -20,9 +21,11 @@ if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
 
 try:
+    # gigatoken returns batches as awkward arrays and installs awkward with itself.
+    import awkward
     import gigatoken
 except ImportError:
-    gigatoken = None
+    awkward = gigatoken = None
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +267,45 @@ class _GigatokenBatchEncoder:
         if offsets[-1] < 2**31:
             return pa.ListArray.from_arrays(pa.array(offsets.astype(np.int32)), pa.array(values))
         return pa.LargeListArray.from_arrays(pa.array(offsets), pa.array(values)).cast(pa.list_(pa.int64()))
+
+    def encode_strings_with_eos(self, strings: pa.Array, eos_id: int, threads: int) -> pa.ChunkedArray:
+        """An Arrow string array without nulls → ``encode_with_eos(strings.to_pylist(), eos_id)``'s rows, as one
+        chunk per thread: one ``encode_batch`` over the array's own buffers on gigatoken's Rayon pool, with no Python
+        string per text, then each chunk's rows assembled on ``threads`` threads."""
+        if self._tokenizer.split_special_tokens != self._split_special_tokens or not len(strings):
+            return pa.chunked_array([self.encode_with_eos(strings.to_pylist(), eos_id)], type=pa.list_(pa.int64()))
+        native = self._native
+        if native is None:
+            native = self._native = gigatoken.Tokenizer(self._tokenizer)
+        width = np.int64 if pa.types.is_large_string(strings.type) else np.int32
+        text_offsets = np.frombuffer(strings.buffers()[1], dtype=width)[
+            strings.offset : strings.offset + len(strings) + 1
+        ]
+        text = awkward.contents.ListOffsetArray(
+            awkward.index.Index64(text_offsets.astype(np.int64)),
+            awkward.contents.NumpyArray(
+                np.frombuffer(strings.buffers()[2], dtype=np.uint8), parameters={"__array__": "char"}
+            ),
+            parameters={"__array__": "string"},
+        )
+        layout = awkward.to_layout(native.encode_batch(awkward.Array(text), parallel=True))
+        ids_offsets = np.asarray(layout.offsets.data, dtype=np.int64)
+        ids = np.asarray(layout.content.data)
+        bounds = np.linspace(0, len(strings), max(1, min(threads, len(strings))) + 1).astype(np.int64)
+
+        def chunk(start: int, stop: int) -> pa.ListArray:
+            # Row i of the chunk shifts right by i, one EOS slot per earlier row; each row's last slot takes its EOS.
+            local = ids_offsets[start : stop + 1]
+            offsets = local - local[0] + np.arange(stop - start + 1, dtype=np.int64)
+            values = np.full(int(offsets[-1]), eos_id, dtype=np.int64)
+            keep = np.ones(len(values), dtype=bool)
+            keep[offsets[1:] - 1] = False
+            values[keep] = ids[local[0] : local[-1]]
+            return pa.ListArray.from_arrays(pa.array(offsets.astype(np.int32)), pa.array(values))
+
+        with ThreadPoolExecutor(max_workers=len(bounds) - 1) as pool:
+            chunks = list(pool.map(chunk, bounds[:-1], bounds[1:]))
+        return pa.chunked_array(chunks, type=pa.list_(pa.int64()))
 
     def __reduce__(self):
         return (_rebuild_gigatoken_encoder, (self._tokenizer, self._split_special_tokens))

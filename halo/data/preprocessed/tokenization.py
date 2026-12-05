@@ -232,19 +232,14 @@ def _bake_labels(
 def _native_text_bake(
     dataset: Dataset, processor: Callable, config: PreprocessingConfig, desc: str, map_kwargs: dict[str, Any]
 ) -> Dataset | None:
-    """The rows of a packed raw-text bake whose processor builds Arrow rows, encoded in forked workers of its own
-    under the cache name the map would use; ``None`` keeps the map (see :func:`native_text_bake`)."""
-    encode_with_eos = getattr(processor, "encode_with_eos", None)
-    if config.mode != "text" or encode_with_eos is None:
+    """The rows of a packed raw-text bake whose processor builds Arrow rows, encoded in one call over the column and
+    keyed as the map would key them; ``None`` keeps the map (see :func:`native_text_bake`)."""
+    encoder = getattr(processor, "arrow_encoder", None)
+    if config.mode != "text" or encoder is None:
         return None
     cache_name = map_cache_file_name("map", processor, dataset, desc, map_kwargs)
     tokenized = native_text_bake(
-        dataset,
-        config.text_field,
-        encode_with_eos,
-        processor.eos_id,
-        resolve_map_num_proc(config.num_proc),
-        cache_name,
+        dataset, config.text_field, encoder, processor.eos_id, cache_name.removesuffix(".arrow")[-64:]
     )
     if tokenized is not None:
         stamp_cache_key(tokenized, cache_name)
