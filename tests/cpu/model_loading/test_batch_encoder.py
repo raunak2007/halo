@@ -5,6 +5,7 @@ anything else keeps ``__call__``, and a probe mismatch raises; a chat bake's bat
 import functools
 import pickle
 
+import numpy as np
 import pytest
 from datasets import Dataset
 
@@ -36,10 +37,82 @@ def _call_ids(tokenizer, texts):
     return tokenizer(texts, add_special_tokens=False, truncation=False)["input_ids"]
 
 
+@pytest.fixture(autouse=True)
+def _encode_batch_fast_by_default(monkeypatch):
+    """These tests cover ``encode_batch_fast``; the gigatoken path is tested below with the variable unset."""
+    monkeypatch.setenv("HALO_NATIVE_TEXT_ENCODE", "0")
+
+
 def test_stock_fast_tokenizer_takes_the_fast_path(tokenizer):
     encode = tb.build_batch_encoder(tokenizer)
     assert encode.func is tb._encode_batch_fast
     assert encode(TEXTS) == _call_ids(tokenizer, TEXTS)
+
+
+needs_gigatoken = pytest.mark.skipif(tb.gigatoken is None, reason="the gigatoken extra is not installed")
+
+
+@needs_gigatoken
+def test_stock_fast_tokenizer_takes_gigatoken_where_installed(tokenizer, monkeypatch):
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    encode = tb.build_batch_encoder(tokenizer)
+    assert isinstance(encode, tb._GigatokenBatchEncoder)
+    assert encode(TEXTS) == _call_ids(tokenizer, TEXTS)
+
+
+@needs_gigatoken
+def test_gigatoken_encoder_pickles_and_rebuilds(tokenizer, monkeypatch):
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    encode = pickle.loads(pickle.dumps(tb.build_batch_encoder(tokenizer)))
+    assert encode._native is None
+    assert encode(TEXTS) == _call_ids(tokenizer, TEXTS)
+
+
+@needs_gigatoken
+def test_gigatoken_encoder_follows_split_special_tokens(tokenizer, monkeypatch):
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    encode = tb.build_batch_encoder(tokenizer)
+    tokenizer.split_special_tokens = True
+    try:
+        assert encode(TEXTS) == _call_ids(tokenizer, TEXTS)
+    finally:
+        tokenizer.split_special_tokens = False
+    assert encode(TEXTS) == _call_ids(tokenizer, TEXTS)
+
+
+@needs_gigatoken
+def test_gigatoken_that_diverges_keeps_encode_batch_fast(tokenizer, monkeypatch):
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+
+    class Diverging:
+        def __init__(self, _tokenizer):
+            pass
+
+        def encode(self, text):
+            return np.array([0], dtype=np.uint32)
+
+    monkeypatch.setattr(tb.gigatoken, "Tokenizer", Diverging)
+    assert tb.build_batch_encoder(tokenizer).func is tb._encode_batch_fast
+
+
+@needs_gigatoken
+@pytest.mark.parametrize("split_special_tokens", [False, True])
+def test_gigatoken_arrow_rows_equal_the_list_rows(tokenizer, monkeypatch, split_special_tokens):
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    encode = tb.build_batch_encoder(tokenizer)
+    tokenizer.split_special_tokens = split_special_tokens
+    try:
+        rows = encode.encode_with_eos(TEXTS, 7).to_pylist()
+        assert rows == [[*ids, 7] for ids in _call_ids(tokenizer, TEXTS)]
+        assert encode.encode_with_eos([], 7).to_pylist() == []
+    finally:
+        tokenizer.split_special_tokens = False
+
+
+@needs_gigatoken
+def test_gigatoken_skips_a_bake_that_adds_special_tokens(tokenizer, monkeypatch):
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    assert not isinstance(tb.build_batch_encoder(tokenizer, add_special_tokens=True), tb._GigatokenBatchEncoder)
 
 
 def test_fast_path_follows_split_special_tokens(tokenizer):

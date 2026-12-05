@@ -9,8 +9,12 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
+import numpy as np
+import pyarrow as pa
 from transformers.tokenization_utils_base import PaddingStrategy, TruncationStrategy
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
+
+from halo.env import env_flag
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
@@ -199,8 +203,9 @@ def build_batch_encoder(
     tokenizer: PreTrainedTokenizer, *, add_special_tokens: bool = False
 ) -> Callable[[list[str]], list[list[int]]]:
     """``texts`` → their untruncated ids, as ``tokenizer(text, add_special_tokens=add_special_tokens,
-    truncation=False)`` gives each. A stock fast tokenizer encodes through ``encode_batch_fast`` once the backend
-    probes give the same ids both ways; a mismatch raises. Any other tokenizer goes through ``__call__``."""
+    truncation=False)`` gives each. A stock fast tokenizer encodes through gigatoken where it is installed and gives
+    the probes' ids, else through ``encode_batch_fast`` once the backend probes give the same ids both ways; a mismatch
+    raises. Any other tokenizer goes through ``__call__``."""
     blocker = _fast_encode_blocker(tokenizer)
     if blocker is not None:
         logger.info("Encoding text through the tokenizer's __call__: %s.", blocker)
@@ -208,6 +213,9 @@ def build_batch_encoder(
     encode = functools.partial(_encode_batch_fast, tokenizer, add_special_tokens=add_special_tokens)
     probes = _equivalence_probes(tokenizer)
     expected = [_encode_batch_call(tokenizer, [text], add_special_tokens)[0] for text in probes]
+    native = _native_batch_encoder(tokenizer, add_special_tokens, probes, expected)
+    if native is not None:
+        return native
     actual = encode(probes)
     for text, want, got in zip(probes, expected, actual, strict=True):
         if want != got:
@@ -216,3 +224,81 @@ def build_batch_encoder(
                 f"add_special_tokens={add_special_tokens}) on probe {text[:60]!r}: {want[:10]}... != {got[:10]}..."
             )
     return encode
+
+
+class _GigatokenBatchEncoder:
+    """``texts`` → their ids through gigatoken's Rust encoder, one call per text: on one thread that call is many times
+    faster than ``encode_batch_fast``, and a map worker runs no Rayon pool of its own. gigatoken's tokenizer does not
+    pickle, so the encoder travels to a map worker as the HF tokenizer alone and rebuilds it there on first use."""
+
+    def __init__(self, tokenizer: PreTrainedTokenizer, native: Any = None) -> None:
+        self._tokenizer = tokenizer
+        self._native = native
+        # The probes verified gigatoken under this setting; a tokenizer switched since encodes as ``__call__`` would.
+        self._split_special_tokens = tokenizer.split_special_tokens
+
+    def __call__(self, texts: list[str]) -> list[list[int]]:
+        if self._tokenizer.split_special_tokens != self._split_special_tokens:
+            return _encode_batch_fast(self._tokenizer, texts, add_special_tokens=False)
+        native = self._native
+        if native is None:
+            native = self._native = gigatoken.Tokenizer(self._tokenizer)
+        return [native.encode(text).tolist() for text in texts]
+
+    def encode_with_eos(self, texts: list[str], eos_id: int) -> pa.ListArray:
+        """``texts`` → one ``list<int64>`` Arrow row each, its ids then ``eos_id``, as ``self(texts)`` with the EOS
+        appended gives: built from gigatoken's arrays without a Python int per token."""
+        if self._tokenizer.split_special_tokens != self._split_special_tokens:
+            rows = _encode_batch_fast(self._tokenizer, texts, add_special_tokens=False)
+            return pa.array([[*ids, eos_id] for ids in rows], type=pa.list_(pa.int64()))
+        native = self._native
+        if native is None:
+            native = self._native = gigatoken.Tokenizer(self._tokenizer)
+        encoded = [native.encode(text) for text in texts]
+        offsets = np.zeros(len(encoded) + 1, dtype=np.int64)
+        np.cumsum([len(ids) + 1 for ids in encoded], out=offsets[1:])
+        values = np.empty(int(offsets[-1]), dtype=np.int64)
+        for start, ids in zip(offsets[:-1], encoded, strict=True):
+            values[start : start + len(ids)] = ids
+        values[offsets[1:] - 1] = eos_id
+        if offsets[-1] < 2**31:
+            return pa.ListArray.from_arrays(pa.array(offsets.astype(np.int32)), pa.array(values))
+        return pa.LargeListArray.from_arrays(pa.array(offsets), pa.array(values)).cast(pa.list_(pa.int64()))
+
+    def __reduce__(self):
+        return (_rebuild_gigatoken_encoder, (self._tokenizer, self._split_special_tokens))
+
+
+def _rebuild_gigatoken_encoder(tokenizer: PreTrainedTokenizer, split_special_tokens: bool) -> _GigatokenBatchEncoder:
+    """Unpickle hook: the encoder in a map worker, its gigatoken tokenizer rebuilt on first use."""
+    encoder = _GigatokenBatchEncoder(tokenizer)
+    encoder._split_special_tokens = split_special_tokens
+    return encoder
+
+
+def _native_batch_encoder(
+    tokenizer: PreTrainedTokenizer, add_special_tokens: bool, probes: list[str], expected: list[list[int]]
+) -> _GigatokenBatchEncoder | None:
+    """gigatoken's encoder for a stock fast tokenizer, when it is installed and gives ``expected`` on every probe;
+    ``None`` keeps ``encode_batch_fast``. It adds no special tokens of its own, so only that bake takes it, and
+    ``HALO_NATIVE_TEXT_ENCODE=0`` switches it off."""
+    if gigatoken is None or add_special_tokens or not env_flag("HALO_NATIVE_TEXT_ENCODE", default=True):
+        return None
+    try:
+        encoder = _GigatokenBatchEncoder(tokenizer, gigatoken.Tokenizer(tokenizer))
+        actual = encoder(probes)
+    except Exception as exc:  # a tokenizer gigatoken cannot load keeps the HF encoder
+        logger.info(
+            "Encoding text through encode_batch_fast: gigatoken cannot load %s (%s).", tokenizer.name_or_path, exc
+        )
+        return None
+    for text, want, got in zip(probes, expected, actual, strict=True):
+        if want != got:
+            logger.info(
+                "Encoding text through encode_batch_fast: gigatoken diverges from %s on probe %r.",
+                tokenizer.name_or_path,
+                text[:60],
+            )
+            return None
+    logger.info("Encoding text through gigatoken (ids verified against %s).", tokenizer.name_or_path)
+    return encoder

@@ -4,6 +4,7 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
+import pyarrow as pa
 from transformers import PreTrainedTokenizer
 
 from halo.data.chat_render import (
@@ -212,9 +213,13 @@ def build_text_row_processor(
     # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
     cap = max_length - 1 if add_eos else max_length
     encode = build_batch_encoder(tokenizer)
+    # A packed bake's rows go to the writer as one Arrow column when the encoder builds it, with no Python int per token.
+    encode_with_eos = getattr(encode, "encode_with_eos", None) if add_eos and not truncate else None
 
-    def process_batch(batch: dict[str, list]) -> dict[str, list]:
+    def process_batch(batch: dict[str, list]) -> dict[str, list] | pa.Table:
         texts = [text for text in batch[text_field] if isinstance(text, str) and text] if text_field in batch else []
+        if encode_with_eos is not None:
+            return pa.table({"input_ids": encode_with_eos(texts, eos_id)})
         rows = encode(texts) if texts else []
         if truncate:
             rows = [ids[:cap] if len(ids) > cap else ids for ids in rows]
