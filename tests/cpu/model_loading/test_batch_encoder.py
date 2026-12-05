@@ -2,6 +2,7 @@
 """The batch encoders: a stock fast tokenizer encodes through ``encode_batch_fast`` with the ids ``__call__`` gives,
 anything else keeps ``__call__``, and a probe mismatch raises; a chat bake's batched rows equal the per-row ones."""
 
+import dataclasses
 import functools
 import pickle
 
@@ -12,6 +13,7 @@ from datasets import Dataset
 from halo.data import chat_render
 from halo.data.chat_render import build_rendered_encoder, tokenize_rendered
 from halo.data.pipeline.text_rows import build_chat_batch_processor, build_chat_row_processor
+from halo.data.preprocessed import tokenization
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.tokenization import tokenize_dataset
 from halo.model_loading import tokenizer_backend as tb
@@ -107,6 +109,34 @@ def test_gigatoken_arrow_rows_equal_the_list_rows(tokenizer, monkeypatch, split_
         assert encode.encode_with_eos([], 7).to_pylist() == []
     finally:
         tokenizer.split_special_tokens = False
+
+
+@needs_gigatoken
+@pytest.mark.parametrize("num_proc", [1, 3])
+def test_native_text_bake_writes_the_map_rows(tokenizer, monkeypatch, tmp_path, num_proc):
+    """A packed gigatoken bake in forked workers of its own bakes the rows, order and features of the map."""
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path))
+    texts = [f"document {index} " * (index % 50 + 1) for index in range(300)] + ["", None, "last"]
+    dataset = Dataset.from_dict({"text": texts})
+    config = dataclasses.replace(_text_config(pack_sequences=True), num_proc=num_proc)
+    mapped = tokenize_dataset(dataset, tokenizer, config)
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    calls = []
+    original = tokenization.native_text_bake
+    monkeypatch.setattr(tokenization, "native_text_bake", lambda *a, **k: calls.append(1) or original(*a, **k))
+    native = tokenize_dataset(dataset, tokenizer, config)
+    assert calls and native.cache_files
+    assert native.features == mapped.features
+    assert native["input_ids"] == mapped["input_ids"]
+
+
+@needs_gigatoken
+def test_native_text_bake_keeps_the_map_for_a_selected_view(tokenizer, monkeypatch, tmp_path):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path))
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE")
+    dataset = Dataset.from_dict({"text": ["one", "two", "three"]}).select([2, 0])
+    rows = tokenize_dataset(dataset, tokenizer, _text_config(pack_sequences=True))["input_ids"]
+    assert rows == [[*ids, tokenizer.eos_token_id] for ids in _call_ids(tokenizer, ["three", "one"])]
 
 
 @needs_gigatoken

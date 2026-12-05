@@ -22,10 +22,12 @@ from halo.data.completion_spans import (
 )
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
 from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map, resolve_map_num_proc
+from halo.data.pipeline.map_cache_key import map_cache_file_name, stamp_cache_key
 from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
 from halo.data.pipeline.text_rows import build_chat_batch_processor, build_text_row_processor, text_render_kwargs
 from halo.data.pipeline.vlm_rows import build_vlm_history
 from halo.data.preprocessed.metadata import PreprocessingConfig
+from halo.data.preprocessed.native_text_bake import native_text_bake
 from halo.data.turn_markers import resolve_eos_token_ids, tokenize_response_template
 from halo.data.vlm_render import (
     VLM_GRID_COLUMNS,
@@ -227,6 +229,28 @@ def _bake_labels(
     )
 
 
+def _native_text_bake(
+    dataset: Dataset, processor: Callable, config: PreprocessingConfig, desc: str, map_kwargs: dict[str, Any]
+) -> Dataset | None:
+    """The rows of a packed raw-text bake whose processor builds Arrow rows, encoded in forked workers of its own
+    under the cache name the map would use; ``None`` keeps the map (see :func:`native_text_bake`)."""
+    encode_with_eos = getattr(processor, "encode_with_eos", None)
+    if config.mode != "text" or encode_with_eos is None:
+        return None
+    cache_name = map_cache_file_name("map", processor, dataset, desc, map_kwargs)
+    tokenized = native_text_bake(
+        dataset,
+        config.text_field,
+        encode_with_eos,
+        processor.eos_id,
+        resolve_map_num_proc(config.num_proc),
+        cache_name,
+    )
+    if tokenized is not None:
+        stamp_cache_key(tokenized, cache_name)
+    return tokenized
+
+
 def tokenize_dataset(
     dataset: Dataset,
     tokenizer: PreTrainedTokenizer,
@@ -244,15 +268,15 @@ def tokenize_dataset(
         eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
-    tokenized = coordinated_map(
-        dataset,
-        _row_processor(config, tokenizer, eos_token_ids),
-        desc=f"tokenizing {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-        # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
-        remove_columns=list(dataset.column_names),
-        **_map_kwargs(config),
-    )
+    processor = _row_processor(config, tokenizer, eos_token_ids)
+    desc = f"tokenizing {split_name}"
+    # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
+    map_kwargs = {"remove_columns": list(dataset.column_names), **_map_kwargs(config)}
+    tokenized = _native_text_bake(dataset, processor, config, desc, map_kwargs)
+    if tokenized is None:
+        tokenized = coordinated_map(
+            dataset, processor, desc=desc, num_proc=resolve_map_num_proc(config.num_proc), **map_kwargs
+        )
     tokenized = _drop_rejected_rows(
         tokenized,
         config,

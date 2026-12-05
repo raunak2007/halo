@@ -230,4 +230,7 @@ def build_text_row_processor(
             return {"input_ids": rows}
         return {"input_ids": rows, "attention_mask": [[1] * len(ids) for ids in rows]}
 
+    # A bake that can skip the map reads these: the Arrow-row encoder and its EOS, or None where rows need the map.
+    process_batch.encode_with_eos = encode_with_eos
+    process_batch.eos_id = eos_id
     return process_batch
