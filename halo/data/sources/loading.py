@@ -3,8 +3,11 @@
 import hashlib
 import os
 import pickle
+import uuid
 from collections.abc import Mapping
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from datasets import Dataset, DatasetDict, concatenate_datasets, load_dataset, load_from_disk
 
 from halo.data.pipeline.coordinated_map import datasets_cache_dir, run_load_rank_first
@@ -58,6 +61,32 @@ _DEFAULT_DATA_SEED = 42
 _UNDECLARED = object()
 
 
+def load_local_parquet(path: str) -> DatasetDict:
+    """One local Parquet file as ``load_dataset("parquet", data_files=path)`` gives it: a ``train`` split with the same
+    features and rows, memory-mapped from an Arrow file in the datasets cache. pyarrow decodes each row group on its
+    own threads, where datasets' builder decodes one batch at a time on one thread and first sends the Hub a download
+    count, even for a local file. The cache file is keyed by the file's path, size and modification time; a writer
+    renames it into place whole, so concurrent ranks never read a partial one."""
+    stat = os.stat(path)
+    identity = f"{os.path.realpath(path)}|{stat.st_size}|{stat.st_mtime_ns}|{pa.__version__}"
+    cache_dir = datasets_cache_dir()
+    cache_file = os.path.join(cache_dir, f"halo-parquet-{hashlib.sha256(identity.encode()).hexdigest()[:16]}.arrow")
+    if not os.path.exists(cache_file):
+        os.makedirs(cache_dir, exist_ok=True)
+        parquet = pq.ParquetFile(path)
+        partial = f"{cache_file}.{uuid.uuid4().hex}.partial"
+        try:
+            with pa.OSFile(partial, "wb") as sink, pa.ipc.new_stream(sink, parquet.schema_arrow) as writer:
+                # One row group in memory at a time, as the builder holds one batch.
+                for index in range(parquet.num_row_groups):
+                    writer.write_table(parquet.read_row_group(index, use_threads=True), max_chunksize=1000)
+            os.replace(partial, cache_file)
+        finally:
+            if os.path.exists(partial):
+                os.remove(partial)
+    return DatasetDict({"train": Dataset.from_file(cache_file)})
+
+
 def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
     """S3 URI, Hub (``id:config`` suffix) or local path, auto-detected."""
     source_type, _bucket, key = parse_dataset_source(path)
@@ -90,6 +119,8 @@ def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
         if is_global_main_process():
             logger.info(f"Loading dataset from local {'file' if builder else 'path'}: {key}")
         try:
+            if builder == "parquet":
+                return load_local_parquet(key)
             if builder is not None:
                 return load_dataset(builder, data_files=key, keep_in_memory=False)
             return load_from_disk(key, keep_in_memory=False)
