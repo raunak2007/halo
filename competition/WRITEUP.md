@@ -6,35 +6,31 @@ Code: https://github.com/raunak2007/halo/tree/work
 
 ## Result
 
-On the reference row, our change speeds up Halo's tokenize stage by **1.40x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+On the reference row, our change speeds up Halo's tokenize stage by **8.67x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
 
-| run | base, text-tokens/s (3 launches) | this change, text-tokens/s (3 launches) | speedup (medians) |
+| run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
-| submitted: `cef84fc6` vs base `db5cca3f`, Dec 2 kit | 2.28 M, 2.64 M, 2.62 M | 3.68 M, 3.68 M, 3.64 M | **1.404x** |
-| earlier: `284097bb` vs `2ffbfc15`, Dec 1 kit | 2.73 M, 2.95 M, 2.97 M | 4.49 M, 4.87 M, 5.04 M | 1.652x |
-| earlier: `b196c17b` vs `2ffbfc15`, Dec 1 kit | 4.45 M, 4.42 M, 4.41 M | 6.59 M, 6.40 M, 6.24 M | 1.449x |
+| submitted: `46c4e40b` vs base `db5cca3f`, Dec 2 kit, clean checkout | 2.99 M | 25.93 M | **8.669x** |
+| same commit, mounted checkout (kit saw lost file modes as a change) | 3.02 M | 25.60 M | 8.466x |
+| first version, `encode_batch_fast` only (`cef84fc6`), Dec 2 kit | 2.62 M | 3.67 M | 1.404x |
 
-All three runs measure the same fast path. The Dec 2 kit also counts loading the tokenizer and the sample in the clock, which our change leaves alone, so its ratio is lower; the head still saves 11.4 s per launch. That run also passed the kit's newer checks (cold launches, whole launch, CPU time within the pinned CPUs). The two Dec 1 runs differ by host: Modal containers vary, and the 1.652x run had a 21.9% noise margin against 3.7% for the submitted one. The manifest reports the submitted run.
+The kit's clock covers loading the tokenizer and the sample as well as the tokenize stage. Our change leaves those loads alone, and they are now most of what is left: the head's median launch saves about 30 s in the clock. Every run passed the kit's checks on every launch: inputs, batch digests, cold launches and whole launch.
 
 ## What was slow
 
-A raw-text bake (`mode: text`) ran a per-row map. Each document went through the tokenizer's `__call__` alone, and then a second pass over the dataset copied every row back into Python just to drop the empty ones.
+A raw-text bake (`mode: text`) ran a per-row map. Each document went through the tokenizer's `__call__` alone, and a second pass copied every row back into Python to drop the empty ones. Once the map was batched (our first version, 1.40x), three costs were left:
 
-Two costs hid in that loop:
-
-1. `__call__` on a fast tokenizer asks the Rust backend for character offsets on every document. The bake throws them away; it only keeps `input_ids`.
-2. The filter pass is a full extra trip from Arrow into Python and back, done only to remove rows that the map could have dropped itself.
-
-A packed bake also built an all-ones `attention_mask` per row, which packing discards.
+1. **The encoder.** Hugging Face's `encode_batch_fast` encodes Qwen3's text at about 0.8M tokens per second on one CPU. gigatoken, a Rust BPE encoder that Halo already ships as an optional backend and that the Halo image installs, does 22–34M on the same CPU and gives the same ids.
+2. **Python ints.** Each token became a Python int in a list, and `datasets` then turned the lists back into Arrow. For one worker's share of the sample that took longer than encoding it.
+3. **Worker startup.** `datasets` pickled the map callable, and with it the 10 MB tokenizer, for every worker, and each worker unpickled it and built its encoder again before its first batch.
 
 ## What we changed
 
-- `halo/data/pipeline/text_rows.py`: the raw-text map is batched. It drops empty documents inside the map, so the separate filter pass is gone for this mode.
-- `halo/model_loading/tokenizer_backend.py`: a new `build_batch_encoder`. For a stock fast tokenizer, it sets the same backend state `__call__` sets (truncation and padding off, `encode_special_tokens`) and then calls the backend's `encode_batch_fast`, which is the same Rust encode without the offsets.
-- `halo/data/preprocessed/tokenization.py`: wires the batched map in, and stops emitting `attention_mask` for packed bakes.
-- Chat bakes (not part of the measured row): the chat-mode map is batched the same way. It renders every conversation in a batch, encodes the renders together through the same probe-checked batch encoder (with the `add_special_tokens` and leading-BOS handling `tokenize_rendered` derives from the tokenizer), then closes the final assistant turn and rejects over-length rows as before. On 20k UltraChat rows the `input_ids`, `attention_mask` and `labels` digests match the base commit with Qwen3's tokenizer and with Llama-3.2's BOS-prepending one; the bake took 12.1s against 14.3s on 16 workers (about 1.18x, medians of 3, one Modal container; not an official kit row).
+- `halo/model_loading/tokenizer_backend.py`: for a stock fast tokenizer, `build_batch_encoder` builds a gigatoken encoder and runs Halo's equivalence probes through it. If every probe gives the ids `__call__` gives, the bake encodes through gigatoken, one call per text. If gigatoken is missing, cannot load the tokenizer or differs on any probe, the bake keeps `encode_batch_fast`, and `HALO_NATIVE_TEXT_ENCODE=0` turns the gigatoken path off. A tokenizer whose `split_special_tokens` changes after the probes encodes as `__call__` would.
+- `halo/data/pipeline/text_rows.py`: the batched raw-text map drops empty documents itself, so the filter pass is gone. For a packed bake it hands the writer one Arrow `list<int64>` column built from gigatoken's arrays, with each document's EOS in place.
+- `halo/data/pipeline/coordinated_map.py`: when the map's pool forks, the map callable pickles only its cache key. `datasets` forks the pool after the callable exists, so each worker takes it, encoder included, from its copy of the parent's memory. Spawn and forkserver keep the pickled payload.
 
-Safety: at startup, the encoder runs the backend's probe texts through both paths and raises if any token differs. It never falls back silently. Anything it can't vouch for keeps `__call__` and logs why: slow tokenizers, subclasses that override an encode method, and the gigatoken backend. `tests/cpu/model_loading/test_batch_encoder.py` covers the equivalence, the fallbacks and the divergence error. Before the official run, we checked the change on all six of the track's tokenizers and got the same digest as the base.
+On the Mac, the full sample (100,000 rows, 104M tokens) keeps the base commit's digest, and all eight track tokenizers (Qwen3-4B-Instruct-2507, gpt-oss-20b, Gemma 4, Mistral Small 4, Nemotron 3.5 Lightning, Inkling 2 Small, Muse Glimmer, Muse Spark) take the gigatoken path with no mismatched row on 3,000 FineWeb texts each. Tests in `tests/cpu/model_loading/test_batch_encoder.py` and `tests/cpu/data/test_map_callable_pickling.py` cover the equivalence, the fallbacks, the pickling and the Arrow rows.
 
 ## How we measured
 
@@ -44,9 +40,9 @@ We used Halo's reference kit, unmodified:
 python scripts/benchmarks/reference/compare.py run qwen3-4b-tokenization-cpu16 --base db5cca3f2f529557a50dc9c76d116469dfbbdb32 --repeats 3
 ```
 
-The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches. Every launch was a cold run over the whole pinned sample. The clock covers only the tokenize stage (`tokenize_dataset`), not the data load. `result.json` and each launch's log are in `competition/results/qwen3-4b-tokenization-cpu16/`, and the earlier runs' are in `earlier-284097bb/` and `earlier-b196c17b/`.
+The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches, each a cold run over the whole pinned sample. `result.json` and every launch's log are in `competition/results/qwen3-4b-tokenization-cpu16/`, with the earlier runs in `earlier-*/`.
 
-To reproduce one launch (about 3 minutes from empty caches, download included):
+To reproduce one launch (90 s from empty caches, download included):
 
 ```bash
 python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu16
@@ -56,19 +52,23 @@ python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu
 
 - Tokenizer: `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f17c01a7cc42f958dc650907174af0554`
 - Data: `HuggingFaceFW/fineweb-edu`, config `sample-10BT`, revision `87f09149ef4734204d70ed1d046ddc9ca3f2b8f9`, the first 100,000 rows of `sample/10BT/000_00000.parquet`
-- In the image: transformers 5.24.1, tokenizers 0.23.1, datasets 5.0.1, pyarrow 24.0.0, Python 3.12.3
+- In the image: gigatoken 0.9.0, transformers 5.24.1, tokenizers 0.23.1, datasets 5.0.1, pyarrow 24.0.0, Python 3.12.3
 
 ## Platforms used
 
-- **Modal**: all official measurement. One CPU container (20 vCPU requested, 16 pinned workers) ran the reference kit in the public Halo image; a second, short job timed the reproduce command from empty caches. A few short CPU jobs in total, on the starter plan's monthly credit. Scripts: a Modal function that mounts the checkout and runs the kit on the container's local disk.
-- A MacBook Air for development and the early equivalence checks (not used for any reported number).
+- **Modal**: all official measurement, on CPU containers (20 vCPU requested, 16 pinned workers) running the reference kit in the public Halo image, plus a short job that timed the reproduce command from empty caches. Starter-plan monthly credit only.
+- A MacBook Air for development, profiling and the equivalence checks (not used for any reported number).
 
 ## Credit
 
-aorfevre's commit ["data: decide rejected rows on Arrow batches"](https://github.com/aorfevre/halo/commit/65a52d9f4e25c012758a242ecb791b647f35b5e3) gave us the idea of taking the rejected-row decision off the per-row Python path. We don't reuse their code: for raw-text bakes we remove that pass entirely.
+- [benzaid32/halo, branch `work`](https://github.com/benzaid32/halo/tree/work) was first to encode this row's raw text through gigatoken. We route Halo's own batch encoder through gigatoken inside the map instead of reusing their subprocess path.
+- [aymuos15/halo, commit `fe56af38`](https://github.com/aymuos15/halo/commit/fe56af38) had forked map workers inherit the map callable instead of unpickling it. We reimplemented it in `coordinated_map.py`.
+- [aorfevre's commit "data: decide rejected rows on Arrow batches"](https://github.com/aorfevre/halo/commit/65a52d9f4e25c012758a242ecb791b647f35b5e3) gave us the idea of taking the rejected-row decision off the per-row Python path. For raw-text bakes we remove that pass entirely.
 
 ## Limits
 
-- Raw-text and chat bakes with a fast HF tokenizer only. Prompt-completion and preference bakes still call `__call__` once per row, and so do slow tokenizers, overriding subclasses, the gigatoken backend, and chat tokenizers with model inputs beyond `input_ids` and `attention_mask`. The SFT startup map keeps the per-row processor.
-- An unpacked (truncated) bake still builds `attention_mask`.
+- The full speed-up needs the gigatoken extra, which the Halo image installs. Without it, or for a tokenizer gigatoken cannot load or that differs on a probe, bakes keep `encode_batch_fast` (1.40x on this row).
+- gigatoken is checked on Halo's probe texts, not on every text a bake encodes.
+- Prompt-completion and preference bakes still call `__call__` once per row, as do slow tokenizers and tokenizer classes that override an encode method. Chat bakes take the gigatoken path too, but we did not re-measure them.
+- The sample and tokenizer loads are unchanged and are now most of the row's clock.
 - Modal doesn't expose the CPU model, so the hardware is described as the container we requested.

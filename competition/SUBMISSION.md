@@ -26,9 +26,9 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 Measured with the reference kit (`compare.py run qwen3-4b-tokenization-cpu16 --base db5cca3f --repeats 3`, the kit at Halo's competition tip of Dec 2, whose clock takes in the tokenizer and sample loads) on Modal, in the public Halo image hopper-1.3.0, CPU only: 16 map workers pinned to CPUs 0-15, the row's FineWeb-Edu sample with the Qwen3-4B-Instruct-2507 tokenizer, one discarded warm-up launch per side, 3 interleaved launches per side. No seed: the bake is deterministic.
 
-- Whole sample: 3,024,180.5 → 25,604,140.0 text-tokens/s (median of 3 per side), 8.466x (+746.6%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit), cold_launches, whole_launch. The head's median saves 30.3 s in the clock.
+- Whole sample: 2,991,505.4 → 25,932,424.8 text-tokens/s (median of 3 per side), 8.669x (+766.9%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit), cold_launches, whole_launch. The head's median saves 30.8 s in the clock.
 
-`result.json` and each launch's log and recording are in `competition/results/qwen3-4b-tokenization-cpu16/`. Earlier runs of the `encode_batch_fast` version are beside them: 1.404x under this kit (`earlier-01b4206e/`), and 1.652x and 1.449x under the Dec 1 kit, whose clock covered the tokenize stage alone (`earlier-284097bb/`, `earlier-b196c17b/`).
+`result.json` and each launch's log and recording are in `competition/results/qwen3-4b-tokenization-cpu16/`. The same commit measured from a mounted checkout, which the kit recorded as modified because the mount dropped file modes, gave 8.466x (`earlier-46c4e40b-mounted/`). Earlier runs of the `encode_batch_fast` version are beside them: 1.404x under this kit (`earlier-01b4206e/`), and 1.652x and 1.449x under the Dec 1 kit, whose clock covered the tokenize stage alone (`earlier-284097bb/`, `earlier-b196c17b/`).
 
 ## How to reproduce
 
