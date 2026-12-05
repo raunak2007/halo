@@ -1,13 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 29.772,
- "load_s": 2.649,
- "cpu_seconds": 322.08,
+ "tokenize_s": 4.769,
+ "load_s": 2.265,
+ "cpu_seconds": 16.93,
  "cgroup_cpu_seconds": null,
  "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 103997880,
- "tokens_per_second": 3493091.627099076,
+ "tokens_per_second": 21806567.639871094,
  "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
  "batch_digests": {
   "0": [
@@ -450,12 +450,12 @@
   "RAYON_NUM_THREADS": null,
   "OMP_NUM_THREADS": "20"
  },
- "tokenizer": "/__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554",
+ "tokenizer": "/__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554",
  "tokenizer_sha256": "41e00eccf531cffc2e562d38bdd879d41e5044ea279af5b73c6a32aabcc8fe04",
  "tokenizer_backend": "hf",
  "max_length": 4096,
  "packing_strategy": "bfd",
- "halo_commit": "cef84fc6c4bd58139765e1896d5eab888dfd960b",
+ "halo_commit": "46c4e40b94c448a7b10ac3c97ceba407be0ffd5d",
  "versions": {
   "python": "3.12.3",
   "transformers": "5.24.1",
@@ -466,5 +466,5 @@
  "world_size": null,
  "gpu_name": null,
  "script": "scripts/before_training/prepare_dataset.py",
- "config_sha256": "cd18bfa9fd192dc8d15fef04819f749856cb78de6d47f2c1e13b13a7857f49b3"
+ "config_sha256": "e74f7e625a582987493145d5a5aeaf20b81a32f1257db57ddf3055d7beaa9d4b"
 }
