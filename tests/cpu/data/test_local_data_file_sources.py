@@ -76,6 +76,15 @@ def test_a_local_parquet_file_loads_as_load_dataset_gives_it(tmp_path, monkeypat
     assert ours.cache_files and ours.cache_files[0]["filename"].startswith(str(tmp_path / "cache"))
 
 
+def test_a_local_parquet_row_group_reads_back_as_one_chunk(tmp_path, monkeypatch):
+    """A whole-column consumer, such as the native text bake, then reads a row group's text without a copy."""
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    path = tmp_path / "groups.parquet"
+    pq.write_table(pa.table({"text": [f"row {index}" for index in range(5000)]}), path, row_group_size=2000)
+    column = load_dataset_from_source(str(path))["train"].data.table.column("text")
+    assert [len(chunk) for chunk in column.chunks] == [2000, 2000, 1000]
+
+
 def test_a_local_parquet_file_is_read_once_until_it_changes(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
     path = tmp_path / "rows.parquet"

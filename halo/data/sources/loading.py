@@ -1,5 +1,6 @@
 """Dataset loading from S3, the Hub or local disk into the train/test ``DatasetDict`` a trainer reads."""
 
+import contextlib
 import hashlib
 import os
 import pickle
@@ -77,9 +78,13 @@ def load_local_parquet(path: str) -> DatasetDict:
         partial = f"{cache_file}.{uuid.uuid4().hex}.partial"
         try:
             with pa.OSFile(partial, "wb") as sink, pa.ipc.new_stream(sink, parquet.schema_arrow) as writer:
-                # One row group in memory at a time, as the builder holds one batch.
+                # One row group in memory at a time, as the builder holds one batch, written as one record batch, so
+                # a column reads back as one contiguous array per row group and a whole-column consumer copies nothing.
                 for index in range(parquet.num_row_groups):
-                    writer.write_table(parquet.read_row_group(index, use_threads=True), max_chunksize=1000)
+                    group = parquet.read_row_group(index, use_threads=True)
+                    with contextlib.suppress(pa.ArrowInvalid):  # over 2 GiB of one string column: keep its chunks
+                        group = group.combine_chunks()
+                    writer.write_table(group, max_chunksize=max(1, group.num_rows))
             os.replace(partial, cache_file)
         finally:
             if os.path.exists(partial):
