@@ -1,13 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 38.647,
- "load_s": 2.206,
- "cpu_seconds": 434.6,
+ "tokenize_s": 31.061,
+ "load_s": 1.672,
+ "cpu_seconds": 356.74,
  "cgroup_cpu_seconds": null,
  "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 103997880,
- "tokens_per_second": 2690968.4123830316,
+ "tokens_per_second": 3348187.0760015137,
  "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
  "batch_digests": {
   "0": [
