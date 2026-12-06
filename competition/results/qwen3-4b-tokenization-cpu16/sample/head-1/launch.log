@@ -1,8 +1,8 @@
 /usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
   _cpu_device_warning()
-2026-12-06 01:40:17,982 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
-[INFO|configuration_utils.py:1035] 2026-12-06 01:40:17,983 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-06 01:40:17,989 >> Model config Qwen3Config {
+2026-12-06 04:00:08,357 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
+[INFO|configuration_utils.py:1035] 2026-12-06 04:00:08,359 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
+[INFO|configuration_utils.py:1109] 2026-12-06 04:00:08,367 >> Model config Qwen3Config {
   "architectures": [
     "Qwen3ForCausalLM"
   ],
@@ -74,21 +74,21 @@
   "vocab_size": 151936
 }
 
-2026-12-06 01:40:18,795 INFO Tokenizer vocab size: 151669
-2026-12-06 01:40:18,795 INFO Pad token: <|endoftext|>
-2026-12-06 01:40:18,795 INFO EOS token: <|im_end|>
-2026-12-06 01:40:18,795 INFO Loading dataset from /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
-2026-12-06 01:40:18,795 INFO Loading dataset from local file: /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
-2026-12-06 01:40:19,201 INFO   train: 100000 examples
-2026-12-06 01:40:19,201 INFO     columns: ['id', 'text']
-2026-12-06 01:40:19,201 INFO Tokenizing train split (100000 examples)...
-2026-12-06 01:40:19,560 INFO Encoding text through gigatoken (ids verified against /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554).
-2026-12-06 01:40:19,561 WARNING Dataset-map cache fingerprint for build_text_row_processor.<locals>.process_batch skips a value of type _GigatokenBatchEncoder it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
-2026-12-06 01:40:19,562 WARNING Dataset-map cache fingerprint for build_text_row_processor.<locals>.process_batch skips a value of type method it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
-2026-12-06 01:40:19,978 INFO Filtered out 0/100000 examples (0.0%) rejected during tokenization of 'train' (rows over max_length=4096)
-2026-12-06 01:40:21,608 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
-[INFO|configuration_utils.py:1035] 2026-12-06 01:40:21,609 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-06 01:40:21,611 >> Model config Qwen3Config {
+2026-12-06 04:00:08,750 INFO Tokenizer vocab size: 151669
+2026-12-06 04:00:08,750 INFO Pad token: <|endoftext|>
+2026-12-06 04:00:08,750 INFO EOS token: <|im_end|>
+2026-12-06 04:00:08,750 INFO Loading dataset from /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
+2026-12-06 04:00:08,750 INFO Loading dataset from local file: /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
+2026-12-06 04:00:09,008 INFO   train: 100000 examples
+2026-12-06 04:00:09,008 INFO     columns: ['id', 'text']
+2026-12-06 04:00:09,009 INFO Tokenizing train split (100000 examples)...
+2026-12-06 04:00:09,510 INFO Encoding text through a gigatoken process (ids verified against /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554).
+2026-12-06 04:00:09,511 WARNING Dataset-map cache fingerprint for build_text_row_processor.<locals>.process_batch skips a value of type _GigatokenBatchEncoder it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
+2026-12-06 04:00:09,511 WARNING Dataset-map cache fingerprint for build_text_row_processor.<locals>.process_batch skips a value of type method it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
+2026-12-06 04:00:09,908 INFO Filtered out 0/100000 examples (0.0%) rejected during tokenization of 'train' (rows over max_length=4096)
+2026-12-06 04:00:11,489 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
+[INFO|configuration_utils.py:1035] 2026-12-06 04:00:11,491 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
+[INFO|configuration_utils.py:1109] 2026-12-06 04:00:11,493 >> Model config Qwen3Config {
   "architectures": [
     "Qwen3ForCausalLM"
   ],
@@ -160,7 +160,7 @@
   "vocab_size": 151936
 }
 
-2026-12-06 01:40:21,908 INFO Tokenizer vocab size: 151669
-2026-12-06 01:40:21,909 INFO Pad token: <|endoftext|>
-2026-12-06 01:40:21,909 INFO EOS token: <|im_end|>
-[preparation] RESULT {"tokens_per_second": 49425091.888880365, "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62", "workers": 16}
+2026-12-06 04:00:12,097 INFO Tokenizer vocab size: 151669
+2026-12-06 04:00:12,097 INFO Pad token: <|endoftext|>
+2026-12-06 04:00:12,097 INFO EOS token: <|im_end|>
+[preparation] RESULT {"tokens_per_second": 67064773.85896872, "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62", "workers": 16}
