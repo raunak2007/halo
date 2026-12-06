@@ -27,6 +27,8 @@ from halo.model_loading.gigatoken_process import (
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
 
+    from halo.model_loading.deferred_tokenizer import AuditedTokenizer
+
 try:
     # gigatoken returns batches as awkward arrays and installs awkward with itself.
     import awkward
@@ -335,6 +337,28 @@ class _GigatokenBatchEncoder:
 
     def __reduce__(self):
         return (_rebuild_gigatoken_encoder, (self._tokenizer, self._split_special_tokens))
+
+
+def build_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Any | None:
+    """gigatoken's encoder of the snapshot in ``model_dir``, if it gives ``audited``'s probe ids; else ``None``."""
+    if gigatoken is None:
+        return None
+    try:
+        native = gigatoken.Tokenizer(model_dir)
+        ids = [native.encode(text).tolist() for text in audited.probes]
+    except Exception as exc:  # a snapshot gigatoken cannot load leaves the tokenizer to transformers
+        logger.info("gigatoken cannot load %s (%s); loading the tokenizer.", model_dir, exc)
+        return None
+    if not audited.matches_probe_ids(ids):
+        logger.info("gigatoken diverges from the audit of %s; loading the tokenizer.", model_dir)
+        return None
+    return native
+
+
+def audited_gigatoken_encoder(tokenizer: PreTrainedTokenizer, native: Any) -> _GigatokenBatchEncoder:
+    """The text bake's encoder over ``native``, built by :func:`build_audited_gigatoken` for ``tokenizer``'s audited
+    snapshot (see :mod:`halo.model_loading.deferred_tokenizer`)."""
+    return _GigatokenBatchEncoder(tokenizer, native=native)
 
 
 def _rebuild_gigatoken_encoder(tokenizer: PreTrainedTokenizer, split_special_tokens: bool) -> _GigatokenBatchEncoder:

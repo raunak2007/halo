@@ -1,0 +1,152 @@
+"""An audited snapshot's tokenizer is a stand-in that bakes raw text as the loaded tokenizer would, without loading it,
+and loads it for any other use; a snapshot, library or encoder off the audit loads the tokenizer as before."""
+
+import json
+import shutil
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from huggingface_hub import try_to_load_from_cache
+from transformers import AutoTokenizer, PreTrainedTokenizerBase
+
+from halo.data.preprocessed import prepare_dataset_tool as tool
+from halo.data.preprocessed.metadata import PreprocessingConfig
+from halo.data.preprocessed.tokenization import tokenize_dataset
+from halo.data.sources.loading import load_local_parquet
+from halo.model_loading import deferred_tokenizer as dt
+from halo.model_loading import glibc_heap
+from halo.model_loading import tokenizer_backend as tb
+from tests.common.models import QWEN3_0_6B
+from tests.common.tokenizers import skip_uncached
+
+pytestmark = pytest.mark.skipif(tb.gigatoken is None, reason="the gigatoken extra is not installed")
+
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt", "config.json")
+TEXTS = [
+    "The quick brown fox. 12345",
+    "Ünïcodé — “quotes” 🚀",
+    "",
+    None,
+    "<|im_start|>user\nhi<|im_end|>",
+    "word " * 500,
+]
+
+
+@pytest.fixture(scope="module")
+def snapshot(tmp_path_factory) -> Path:
+    """A local copy of Qwen3-0.6B's tokenizer files, as the kit's snapshot of a row's model holds them."""
+    root = tmp_path_factory.mktemp("snapshot")
+    for name in TOKENIZER_FILES:
+        cached = try_to_load_from_cache(QWEN3_0_6B, name)
+        if isinstance(cached, str):
+            shutil.copy(cached, root / name)
+    if not (root / "tokenizer.json").exists():
+        skip_uncached(QWEN3_0_6B, "tokenizer")
+    return root
+
+
+@pytest.fixture
+def audited(snapshot, tmp_path, monkeypatch) -> dt.AuditedTokenizer:
+    """The snapshot audited under the installed libraries, in an audit file of this test's own."""
+    tokenizer = AutoTokenizer.from_pretrained(snapshot)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    audit = tmp_path / "audited_tokenizers.json"
+    audit.write_text(json.dumps(dt.record_audited_tokenizer(tokenizer, snapshot, tb._equivalence_probes(tokenizer))))
+    monkeypatch.setattr(dt, "AUDITED_TOKENIZERS_FILE", audit)
+    found = dt.find_audited_tokenizer(snapshot)
+    assert found is not None
+    return found
+
+
+def _config(snapshot: Path, **overrides) -> PreprocessingConfig:
+    fields = {"mode": "text", "text_field": "text", "max_length": 64, "pack_sequences": True, "append_eos": True}
+    return PreprocessingConfig(model_name_or_path=str(snapshot), **{**fields, **overrides})
+
+
+@pytest.fixture
+def dataset(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE", raising=False)
+    texts = [TEXTS[index % len(TEXTS)] for index in range(240)]
+    path = tmp_path / "texts.parquet"
+    pq.write_table(pa.table({"text": pa.array(texts, pa.string())}), path)
+    return load_local_parquet(str(path))["train"]
+
+
+def test_the_snapshot_digest_skips_weights_and_follows_every_other_file(snapshot, tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(snapshot, copy)
+    digest = dt.snapshot_sha256(copy)
+    (copy / "model.safetensors").write_bytes(b"weights")
+    assert dt.snapshot_sha256(copy) == digest
+    (copy / "special_tokens_map.json").write_text("{}")
+    assert dt.snapshot_sha256(copy) != digest
+    assert dt.snapshot_sha256(tmp_path / "absent") is None
+
+
+def test_an_unaudited_snapshot_or_other_libraries_find_no_audit(snapshot, audited, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    shutil.copytree(snapshot, other)
+    (other / "added_tokens.json").write_text("{}")
+    assert dt.find_audited_tokenizer(other) is None
+    monkeypatch.setattr(dt, "installed_libraries", lambda: {**audited.libraries, "transformers": "0.0.0"})
+    assert dt.find_audited_tokenizer(snapshot) is None
+
+
+def test_an_audited_text_bake_gets_a_stand_in_that_bakes_the_loaded_tokenizers_rows(snapshot, audited, dataset):
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert type(deferred) is dt.DeferredTokenizer
+    assert deferred._loaded is None
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert deferred._loaded is None, "the bake loaded the tokenizer"
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    want = [ids + [loaded.eos_token_id] for ids in loaded([t for t in dataset["text"] if t])["input_ids"]]
+    assert rows["input_ids"] == want
+
+
+def test_the_stand_in_loads_the_tokenizer_for_anything_else(snapshot, audited):
+    deferred = tool.load_tokenizer(_config(snapshot))
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    assert len(deferred) == len(loaded)
+    assert (deferred.eos_token, deferred.eos_token_id, deferred.pad_token) == (
+        loaded.eos_token,
+        loaded.eos_token_id,
+        loaded.pad_token or loaded.eos_token,
+    )
+    assert isinstance(deferred, PreTrainedTokenizerBase)
+    assert deferred("hello there")["input_ids"] == loaded("hello there")["input_ids"]
+    assert deferred.get_vocab() == loaded.get_vocab()
+
+
+@pytest.mark.parametrize("overrides", [{"append_eos": False}, {"pack_sequences": False}])
+def test_a_bake_off_the_audited_path_loads_the_tokenizer(snapshot, audited, dataset, overrides):
+    config = _config(snapshot, **overrides)
+    deferred = tool.load_tokenizer(config)
+    rows = tokenize_dataset(dataset, deferred, config, "train")
+    assert deferred._loaded is not None
+    expected = tokenize_dataset(dataset, AutoTokenizer.from_pretrained(snapshot), config, "train")
+    assert rows["input_ids"] == expected["input_ids"]
+
+
+def test_an_encoder_off_the_audit_loads_the_tokenizer(snapshot, audited, monkeypatch):
+    monkeypatch.setattr(dt.AuditedTokenizer, "matches_probe_ids", lambda self, ids: False)
+    assert type(tool.load_tokenizer(_config(snapshot))) is not dt.DeferredTokenizer
+
+
+@pytest.mark.parametrize("overrides", [{"mode": "chat"}, {"pad_token": "<|im_end|>"}, {"chat_template": "{{ x }}"}])
+def test_overrides_and_other_modes_load_the_tokenizer(snapshot, audited, overrides, monkeypatch):
+    monkeypatch.setattr(tool, "start_gigatoken_process", lambda *args: None)
+    assert type(tool.load_tokenizer(_config(snapshot, **overrides))) is not dt.DeferredTokenizer
+
+
+def test_the_heap_is_padded_and_restored_where_glibc_allows():
+    padded = glibc_heap.pad_glibc_heap()
+    glibc_heap.restore_glibc_heap()
+    assert isinstance(padded, bool)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

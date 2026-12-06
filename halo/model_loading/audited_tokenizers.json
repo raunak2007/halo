@@ -1,0 +1,22 @@
+{
+  "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd": {
+    "eos_token": "<|im_end|>",
+    "eos_token_id": 151645,
+    "length": 151669,
+    "libraries": {
+      "gigatoken": "0.9.0",
+      "tokenizers": "0.23.1",
+      "transformers": "5.24.1"
+    },
+    "pad_token": "<|endoftext|>",
+    "probe_ids_sha256": "45f770709d6e6a11c4e7a975ebc25f27121385dc38ee7e904508c903d93c5084",
+    "probes": [
+      "The quick brown fox jumps over the lazy dog. 12345",
+      "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥",
+      "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
+      "<|im_end|> text between <|endoftext|> text between <|im_start|> text between <|object_ref_start|> text between <|object_ref_end|> text between <|box_start|> text between <|box_end|> text between <|quad_start|>",
+      "<|im_start|>user\nbackend probe?<|im_end|>\n<|im_start|>assistant\nbackend probe.<|im_end|>\n"
+    ],
+    "tokenizer_class": "Qwen2Tokenizer"
+  }
+}

@@ -29,8 +29,10 @@ from halo.data.sources.s3_client import S3Client
 from halo.data.vlm_render import apply_image_pixel_bounds
 from halo.env import env_flag
 from halo.hardware import available_cpu_count
+from halo.model_loading.deferred_tokenizer import DeferredTokenizer, find_audited_tokenizer
 from halo.model_loading.gigatoken_process import start_gigatoken_process
-from halo.model_loading.tokenizer_backend import send_gigatoken_probes
+from halo.model_loading.glibc_heap import pad_glibc_heap, restore_glibc_heap
+from halo.model_loading.tokenizer_backend import build_audited_gigatoken, send_gigatoken_probes
 from halo.model_loading.tokenizer_setup import adopt_tokenizer_chat_template, resolve_tokenizer, set_run_chat_template
 from halo.runtime.ranks import is_multi_rank_run
 
@@ -86,6 +88,9 @@ def apply_tokenizer_overrides(tokenizer, config: PreprocessingConfig) -> None:
 
 
 def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
+    """The run's tokenizer with its overrides. For a text bake in a run of one process a gigatoken process starts
+    building its encoder; from an audited snapshot (``halo/model_loading/deferred_tokenizer.py``) with no override the
+    tokenizer is a stand-in that loads on first use beyond the bake."""
     logger.info(f"Loading tokenizer from {config.model_name_or_path}")
     if (
         config.mode == "text"
@@ -93,17 +98,43 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
         and not is_multi_rank_run()
         and env_flag("HALO_NATIVE_TEXT_ENCODE", default=True)
     ):
-        # Builds gigatoken's encoder from the tokenizer files while the HF tokenizer loads below.
+        if (deferred := _defer_audited_tokenizer(config)) is not None:
+            return deferred  # type: ignore[return-value]
         start_gigatoken_process(config.model_name_or_path, config.text_field)
+    tokenizer = _load_hf_tokenizer(config)
+    send_gigatoken_probes(tokenizer)
+    _log_tokenizer(tokenizer)
+    return tokenizer
+
+
+def _defer_audited_tokenizer(config: PreprocessingConfig) -> DeferredTokenizer | None:
+    """A stand-in for an audited snapshot's tokenizer with no override, holding gigatoken's encoder built here with
+    glibc's heap padded until the bake; ``None`` if the snapshot is not audited or gigatoken diverges from the audit."""
+    if config.trust_remote_code or config.pad_token or config.chat_template:
+        return None
+    if (audited := find_audited_tokenizer(config.model_name_or_path)) is None:
+        return None
+    padded = pad_glibc_heap()
+    native = build_audited_gigatoken(config.model_name_or_path, audited)
+    if native is None:
+        if padded:
+            restore_glibc_heap()
+        return None
+    tokenizer = DeferredTokenizer(config.model_name_or_path, audited, native, lambda: _load_hf_tokenizer(config))
+    _log_tokenizer(tokenizer)
+    return tokenizer
+
+
+def _load_hf_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
     tokenizer = AutoTokenizer.from_pretrained(config.model_name_or_path, trust_remote_code=config.trust_remote_code)
     apply_tokenizer_overrides(tokenizer, config)
-    send_gigatoken_probes(tokenizer)
+    return tokenizer
 
+
+def _log_tokenizer(tokenizer: PreTrainedTokenizer) -> None:
     logger.info(f"Tokenizer vocab size: {len(tokenizer)}")
     logger.info(f"Pad token: {tokenizer.pad_token}")
     logger.info(f"EOS token: {tokenizer.eos_token}")
-
-    return tokenizer
 
 
 def load_vlm_processor(config: PreprocessingConfig):
