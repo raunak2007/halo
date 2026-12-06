@@ -1,8 +1,21 @@
 /usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
   _cpu_device_warning()
-2026-12-06 09:44:53,408 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
-[INFO|configuration_utils.py:1035] 2026-12-06 09:44:53,411 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-06 09:44:53,419 >> Model config Qwen3Config {
+2026-12-06 18:50:52,588 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
+2026-12-06 18:50:52,872 INFO Tokenizer vocab size: 151669
+2026-12-06 18:50:52,872 INFO Pad token: <|endoftext|>
+2026-12-06 18:50:52,872 INFO EOS token: <|im_end|>
+2026-12-06 18:50:52,872 INFO Loading dataset from /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
+2026-12-06 18:50:52,872 INFO Loading dataset from local file: /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
+2026-12-06 18:50:53,062 INFO   train: 100000 examples
+2026-12-06 18:50:53,062 INFO     columns: ['id', 'text']
+2026-12-06 18:50:53,063 INFO Tokenizing train split (100000 examples)...
+2026-12-06 18:50:53,352 INFO Filtered out 0/100000 examples (0.0%) rejected during tokenization of 'train' (rows over max_length=4096)
+2026-12-06 18:50:54,748 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
+2026-12-06 18:50:55,061 INFO Tokenizer vocab size: 151669
+2026-12-06 18:50:55,061 INFO Pad token: <|endoftext|>
+2026-12-06 18:50:55,062 INFO EOS token: <|im_end|>
+[INFO|configuration_utils.py:1035] 2026-12-06 18:50:55,064 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
+[INFO|configuration_utils.py:1109] 2026-12-06 18:50:55,070 >> Model config Qwen3Config {
   "architectures": [
     "Qwen3ForCausalLM"
   ],
@@ -74,120 +87,4 @@
   "vocab_size": 151936
 }
 
-2026-12-06 09:44:54,078 INFO Tokenizer vocab size: 151669
-2026-12-06 09:44:54,078 INFO Pad token: <|endoftext|>
-2026-12-06 09:44:54,078 INFO EOS token: <|im_end|>
-2026-12-06 09:44:54,078 INFO Loading dataset from /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
-2026-12-06 09:44:54,078 INFO Loading dataset from local file: /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
-2026-12-06 09:44:54,290 INFO   train: 100000 examples
-2026-12-06 09:44:54,290 INFO     columns: ['id', 'text']
-2026-12-06 09:44:54,290 INFO Tokenizing train split (100000 examples)...
-2026-12-06 09:44:54,371 INFO Encoding text through a gigatoken process (ids verified against /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554).
-2026-12-06 09:44:54,372 WARNING Dataset-map cache fingerprint for build_text_row_processor.<locals>.process_batch skips a value of type _GigatokenBatchEncoder it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
-2026-12-06 09:44:54,372 WARNING Dataset-map cache fingerprint for build_text_row_processor.<locals>.process_batch skips a value of type method it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
-2026-12-06 09:44:54,624 INFO Filtered out 0/100000 examples (0.0%) rejected during tokenization of 'train' (rows over max_length=4096)
-2026-12-06 09:44:56,154 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
-[INFO|configuration_utils.py:1035] 2026-12-06 09:44:56,158 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-06 09:44:56,160 >> Model config Qwen3Config {
-  "architectures": [
-    "Qwen3ForCausalLM"
-  ],
-  "attention_bias": false,
-  "attention_dropout": 0.0,
-  "bos_token_id": 151643,
-  "dtype": "bfloat16",
-  "eos_token_id": 151645,
-  "head_dim": 128,
-  "hidden_act": "silu",
-  "hidden_size": 2560,
-  "initializer_range": 0.02,
-  "intermediate_size": 9728,
-  "layer_types": [
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention"
-  ],
-  "max_position_embeddings": 262144,
-  "max_window_layers": 36,
-  "model_type": "qwen3",
-  "num_attention_heads": 32,
-  "num_hidden_layers": 36,
-  "num_key_value_heads": 8,
-  "pad_token_id": null,
-  "rms_norm_eps": 1e-06,
-  "rope_parameters": {
-    "rope_theta": 5000000,
-    "rope_type": "default"
-  },
-  "sliding_window": null,
-  "tie_word_embeddings": true,
-  "transformers_version": "5.24.1",
-  "use_cache": true,
-  "use_sliding_window": false,
-  "vocab_size": 151936
-}
-
-2026-12-06 09:44:56,496 INFO Tokenizer vocab size: 151669
-2026-12-06 09:44:56,496 INFO Pad token: <|endoftext|>
-2026-12-06 09:44:56,496 INFO EOS token: <|im_end|>
-[preparation] RESULT {"tokens_per_second": 85526527.17004131, "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62", "workers": 16}
-Traceback (most recent call last):
-  File "/tmp/measure/halo/model_loading/gigatoken_process.py", line 261, in _serve
-    conn.send(("ok", [native.encode(text).tolist() for text in request[1]]))
-  File "/usr/lib/python3.12/multiprocessing/connection.py", line 206, in send
-    self._send_bytes(_ForkingPickler.dumps(obj))
-  File "/usr/lib/python3.12/multiprocessing/connection.py", line 427, in _send_bytes
-    self._send(header + buf)
-  File "/usr/lib/python3.12/multiprocessing/connection.py", line 384, in _send
-    n = write(self._handle, buf)
-        ^^^^^^^^^^^^^^^^^^^^^^^^
-BrokenPipeError: [Errno 32] Broken pipe
-
-During handling of the above exception, another exception occurred:
-
-Traceback (most recent call last):
-  File "/tmp/measure/halo/model_loading/gigatoken_process.py", line 338, in <module>
-    _serve(multiprocessing.connection.Connection(int(sys.argv[1])), sys.argv[2])
-  File "/tmp/measure/halo/model_loading/gigatoken_process.py", line 276, in _serve
-    conn.send(("error", repr(exc)))
-  File "/usr/lib/python3.12/multiprocessing/connection.py", line 206, in send
-    self._send_bytes(_ForkingPickler.dumps(obj))
-  File "/usr/lib/python3.12/multiprocessing/connection.py", line 427, in _send_bytes
-    self._send(header + buf)
-  File "/usr/lib/python3.12/multiprocessing/connection.py", line 384, in _send
-    n = write(self._handle, buf)
-        ^^^^^^^^^^^^^^^^^^^^^^^^
-BrokenPipeError: [Errno 32] Broken pipe
+[preparation] RESULT {"tokens_per_second": 136094395.77228478, "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62", "workers": 16}
