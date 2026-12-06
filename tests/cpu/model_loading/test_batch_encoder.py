@@ -114,10 +114,12 @@ def test_gigatoken_arrow_rows_equal_the_list_rows(tokenizer, monkeypatch, split_
 
 @needs_gigatoken
 @pytest.mark.parametrize("num_proc", [1, 3])
-def test_native_text_bake_writes_the_map_rows(tokenizer, monkeypatch, tmp_path, num_proc):
-    """A packed gigatoken bake in one call over the column bakes the rows, order and features of the map."""
+@pytest.mark.parametrize("dropped", [["", None], [None], [""]])
+def test_native_text_bake_writes_the_map_rows(tokenizer, monkeypatch, tmp_path, num_proc, dropped):
+    """A packed gigatoken bake in one call over the column bakes the rows, order and features of the map, nulls and
+    empty documents dropped whether or not the other kind is present."""
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path))
-    texts = [f"document {index} " * (index % 50 + 1) for index in range(300)] + ["", None, "last"]
+    texts = [f"document {index} " * (index % 50 + 1) for index in range(300)] + [*dropped, "last"]
     dataset = Dataset.from_dict({"text": texts})
     config = dataclasses.replace(_text_config(pack_sequences=True), num_proc=num_proc)
     mapped = tokenize_dataset(dataset, tokenizer, config)

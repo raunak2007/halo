@@ -62,6 +62,13 @@ def _exited(process: gp.GigatokenProcess) -> bool:
     return True
 
 
+@pytest.mark.parametrize("texts", [["a", "bb", "ccc"], ["a", "", "ccc"], ["a", None, "ccc"], [], ["", ""], ["only"]])
+@pytest.mark.parametrize("kind", [pa.string(), pa.large_string()])
+def test_kept_strings_drops_exactly_the_null_and_empty_documents(texts, kind):
+    column = pa.chunked_array([pa.array(["x", *texts], kind)[1:]], type=kind)  # sliced: a nonzero offset
+    assert gp.kept_strings(column).to_pylist() == [text for text in texts if text]
+
+
 def test_a_process_bake_writes_the_in_process_rows(tokenizer, dataset, monkeypatch):
     here = tokenize_dataset(dataset, tokenizer, _config())
     calls = []

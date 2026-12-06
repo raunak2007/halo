@@ -39,7 +39,13 @@ started_processes: dict[str, GigatokenProcess] = {}
 def kept_strings(column: pa.ChunkedArray) -> pa.Array:
     """``column``'s non-null, non-empty strings as one array, in order: the documents a packed text bake encodes."""
     strings = column.combine_chunks() if column.num_chunks != 1 else column.chunk(0)
-    kept = pc.and_(pc.is_valid(strings), pc.greater(pc.binary_length(strings), 0))
+    if strings.null_count == 0:
+        # Read from the offsets alone, without pyarrow's compute kernels, which a fresh interpreter loads on first use.
+        width = np.int64 if pa.types.is_large_string(strings.type) else np.int32
+        offsets = np.frombuffer(strings.buffers()[1], dtype=width)[strings.offset : strings.offset + len(strings) + 1]
+        if bool((offsets[1:] > offsets[:-1]).all()):
+            return strings
+    kept = pc.and_kleene(pc.is_valid(strings), pc.greater(pc.binary_length(strings), 0))  # a null row is not kept
     return strings if pc.all(kept).as_py() else strings.filter(kept)
 
 
@@ -164,9 +170,8 @@ def take_gigatoken_process(source: str) -> GigatokenProcess | None:
 
 
 def _warm(native: Any) -> None:
-    """Load what the first bake would otherwise load on its clock, while the parent is still loading: pyarrow's compute
-    kernels, which a fresh interpreter loads on first use, awkward's layouts and gigatoken's Rayon pool."""
-    kept_strings(pa.chunked_array([pa.array(["warm", "", None])]))
+    """Start what the first bake would otherwise start on its clock, while the parent is still loading: awkward's
+    layouts and gigatoken's Rayon pool."""
     native.encode_batch(awkward.Array(["warm up the pool"] * 64), parallel=True)
 
 
