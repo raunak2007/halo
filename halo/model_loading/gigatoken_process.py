@@ -1,0 +1,235 @@
+"""A forked process that builds gigatoken's encoder while the parent loads the HF tokenizer, then encodes a text bake.
+
+Both builds hold the GIL, so they overlap only across processes. The fork comes before gigatoken starts its Rayon pool
+in the parent; the bake checks the process on the equivalence probes, and text and ids cross by memory-mapped files.
+Any mismatch or failure leaves the encode to the parent's own gigatoken encoder."""
+
+from __future__ import annotations
+
+import atexit
+import contextlib
+import hashlib
+import logging
+import multiprocessing.connection
+import os
+import tempfile
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+
+try:
+    import awkward
+    import gigatoken
+except ImportError:  # gigatoken is an optional extra; without it the bake keeps the HF encoder
+    awkward = gigatoken = None
+
+logger = logging.getLogger(__name__)
+
+# Processes started for a tokenizer source and not yet taken by a bake, by source.
+started_processes: dict[str, GigatokenProcess] = {}
+
+
+def kept_strings(column: pa.ChunkedArray) -> pa.Array:
+    """``column``'s non-null, non-empty strings as one array, in order: the documents a packed text bake encodes."""
+    strings = column.combine_chunks() if column.num_chunks != 1 else column.chunk(0)
+    kept = pc.and_(pc.is_valid(strings), pc.greater(pc.binary_length(strings), 0))
+    return strings if pc.all(kept).as_py() else strings.filter(kept)
+
+
+def column_digest(column: pa.ChunkedArray) -> str:
+    """A digest of ``column``'s row count, chunking and string offsets: two string columns with the same digest, read
+    from the same file, hold the same strings."""
+    digest = hashlib.blake2b(digest_size=16)
+    for chunk in column.chunks:
+        width = 8 if pa.types.is_large_string(chunk.type) else 4
+        offsets = chunk.buffers()[1]
+        digest.update(f"{len(chunk)}|{chunk.offset}|".encode())
+        if offsets is not None:
+            digest.update(memoryview(offsets)[chunk.offset * width : (chunk.offset + len(chunk) + 1) * width])
+    return digest.hexdigest()
+
+
+def _shared_dir() -> str:
+    return "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else tempfile.gettempdir()
+
+
+class GigatokenProcess:
+    """The parent's handle on a forked process process."""
+
+    def __init__(self, pid: int, conn: multiprocessing.connection.Connection, source: str) -> None:
+        self.pid, self._conn, self.source = pid, conn, source
+        self._closed = False
+
+    @classmethod
+    def start(cls, source: str) -> GigatokenProcess | None:
+        """Fork a process building gigatoken's encoder from ``source`` (a tokenizer directory or Hub id), or ``None``
+        where this process cannot fork one. Call it before this process first encodes through gigatoken: its Rayon
+        pool does not survive a fork."""
+        if gigatoken is None or not hasattr(os, "fork"):
+            return None
+        parent_conn, child_conn = multiprocessing.Pipe()
+        pid = os.fork()
+        if pid == 0:  # the process: serve, and never return into the parent's code
+            code = 0
+            try:
+                parent_conn.close()
+                _serve(child_conn, source)
+            except BaseException:  # noqa: BLE001
+                code = 1
+            finally:
+                os._exit(code)
+        child_conn.close()
+        process = cls(pid, parent_conn, source)
+        atexit.register(process.close)
+        return process
+
+    def _call(self, *request: Any) -> Any:
+        """Send ``request`` and return the process's answer; ``None`` if the process failed or is gone."""
+        if self._closed:
+            return None
+        try:
+            self._conn.send(request)
+            status, payload = self._conn.recv()
+        except (EOFError, OSError) as exc:
+            logger.info("gigatoken process %d is gone (%s).", self.pid, exc)
+            self.close()
+            return None
+        if status != "ok":
+            logger.info("gigatoken process %d: %s", self.pid, payload)
+            return None
+        return payload
+
+    def encode(self, texts: list[str]) -> list[list[int]] | None:
+        """Each of ``texts``'s ids through the process's encoder, one ``encode`` per text, as the probes run it."""
+        return self._call("encode", texts)
+
+    def encode_file_column_with_eos(
+        self, path: str, field: str, digest: str, eos_id: int, threads: int
+    ) -> pa.ChunkedArray | None:
+        """The packed text bake's rows for column ``field`` of the Arrow file at ``path`` (one ``list<int64>`` row
+        per non-empty document: its ids, then ``eos_id``), as one chunk per thread; ``None`` if the file's column
+        does not have ``digest`` or the process failed."""
+        answer = self._call("encode_file", path, field, digest, eos_id, threads)
+        if answer is None:
+            return None
+        shared, bounds_list, rows = answer
+        try:
+            with pa.memory_map(shared) as mapped:
+                buffer = mapped.read_buffer()
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(shared)  # the mapping outlives the name
+        offsets = np.frombuffer(buffer, dtype=np.int64, count=rows + 1)
+        values_at = (rows + 1) * 8
+        chunks = []
+        for start, stop in zip(bounds_list[:-1], bounds_list[1:], strict=True):
+            local = offsets[start : stop + 1]
+            first, last = int(local[0]), int(local[-1])
+            values = pa.Array.from_buffers(
+                pa.int64(), last - first, [None, buffer.slice(values_at + first * 8, (last - first) * 8)]
+            )
+            chunks.append(pa.ListArray.from_arrays(pa.array((local - first).astype(np.int32)), values))
+        return pa.chunked_array(chunks, type=pa.list_(pa.int64()))
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        with contextlib.suppress(Exception):
+            self._conn.send(("close",))
+        with contextlib.suppress(Exception):
+            self._conn.close()
+        with contextlib.suppress(ChildProcessError, OSError):
+            os.waitpid(self.pid, 0)
+
+
+def start_gigatoken_process(source: str) -> None:
+    """Fork a gigatoken process for ``source`` unless one is already waiting for it."""
+    if source not in started_processes and (process := GigatokenProcess.start(source)) is not None:
+        started_processes[source] = process
+
+
+def take_gigatoken_process(source: str) -> GigatokenProcess | None:
+    """The process started for ``source``, now the caller's to use and close; ``None`` if none was started."""
+    return started_processes.pop(source, None)
+
+
+def _serve(conn: multiprocessing.connection.Connection, source: str) -> None:
+    native = None
+    failure = None
+    try:
+        native = gigatoken.Tokenizer(source)
+    except Exception as exc:  # noqa: BLE001 (reported on the first request)
+        failure = f"gigatoken cannot load {source} ({exc!r})"
+    while True:
+        try:
+            request = conn.recv()
+        except (EOFError, OSError):
+            return
+        kind = request[0]
+        if kind == "close":
+            return
+        if failure is not None:
+            conn.send(("error", failure))
+            continue
+        try:
+            if kind == "encode":
+                conn.send(("ok", [native.encode(text).tolist() for text in request[1]]))
+            elif kind == "encode_file":
+                conn.send(("ok", _encode_file(native, *request[1:])))
+            else:
+                conn.send(("error", f"unknown request {kind!r}"))
+        except Exception as exc:  # noqa: BLE001
+            conn.send(("error", repr(exc)))
+
+
+def _encode_file(native: Any, path: str, field: str, digest: str, eos_id: int, threads: int) -> Any:
+    with pa.memory_map(path) as source:
+        table = pa.ipc.open_stream(source).read_all()
+    if field not in table.column_names:
+        raise ValueError(f"{path} has no column {field!r}")
+    column = table.column(field)
+    if column_digest(column) != digest:
+        raise ValueError(f"the column {field!r} of {path} is not the bake's")
+    strings = kept_strings(column)
+    width = np.int64 if pa.types.is_large_string(strings.type) else np.int32
+    text_offsets = np.frombuffer(strings.buffers()[1], dtype=width)[strings.offset : strings.offset + len(strings) + 1]
+    text = awkward.contents.ListOffsetArray(
+        awkward.index.Index64(text_offsets.astype(np.int64)),
+        awkward.contents.NumpyArray(
+            np.frombuffer(strings.buffers()[2], dtype=np.uint8), parameters={"__array__": "char"}
+        ),
+        parameters={"__array__": "string"},
+    )
+    layout = awkward.to_layout(native.encode_batch(awkward.Array(text), parallel=True))
+    ids_offsets = np.asarray(layout.offsets.data, dtype=np.int64)
+    ids = np.asarray(layout.content.data)
+    rows = len(strings)
+    # Row i shifts right by i, one EOS slot per earlier row; each row's last slot takes its EOS.
+    offsets = ids_offsets - ids_offsets[0] + np.arange(rows + 1, dtype=np.int64)
+    shared = os.path.join(_shared_dir(), f"halo-gigatoken-{os.getpid()}-{uuid.uuid4().hex}.bin")
+    size = (rows + 1) * 8 + int(offsets[-1]) * 8
+    with open(shared, "w+b") as handle:
+        handle.truncate(max(size, 1))
+    out = np.memmap(shared, dtype=np.uint8, mode="r+", shape=(max(size, 1),))
+    out_offsets = np.ndarray((rows + 1,), dtype=np.int64, buffer=out, offset=0)
+    out_values = np.ndarray((int(offsets[-1]),), dtype=np.int64, buffer=out, offset=(rows + 1) * 8)
+    out_offsets[:] = offsets
+    bounds = np.linspace(0, rows, max(1, min(threads, rows)) + 1).astype(np.int64)
+
+    def fill(start: int, stop: int) -> None:
+        first, last = int(offsets[start]), int(offsets[stop])
+        values = out_values[first:last]
+        values.fill(eos_id)
+        keep = np.ones(last - first, dtype=bool)
+        keep[offsets[start + 1 : stop + 1] - first - 1] = False
+        values[keep] = ids[ids_offsets[start] : ids_offsets[stop]]
+
+    with ThreadPoolExecutor(max_workers=len(bounds) - 1) as pool:
+        list(pool.map(fill, bounds[:-1], bounds[1:]))
+    out.flush()
+    return shared, [int(bound) for bound in bounds], rows

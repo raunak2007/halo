@@ -1,13 +1,8 @@
 """Decode one large flat string column chunk of a Parquet file on several threads.
 
-pyarrow decodes a column chunk on one thread, so a file written as one row group (the reference rows' samples are)
-decodes its text column serially. A column chunk is a run of independent pages, though, each holding whole rows of
-a flat column. This module cuts the chunk's pages into windows of whole pages, wraps each window in a minimal
-Parquet file of its own (the window's bytes plus a footer describing just that column, with the dictionary page in
-front where the window needs it), and has pyarrow's own reader decode the windows in parallel; concatenated in order
-they are the column. Anything this does not recognize raises ``ValueError``, and the caller reads the column the
-ordinary way.
-"""
+pyarrow decodes a column chunk on one thread. This cuts the chunk into windows of whole pages, gives each a one-column
+footer of its own and has pyarrow's reader decode the windows in parallel; anything it does not recognize raises
+``ValueError`` and the caller reads the column the ordinary way."""
 
 from __future__ import annotations
 

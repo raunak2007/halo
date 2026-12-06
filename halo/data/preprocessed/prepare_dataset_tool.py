@@ -27,8 +27,11 @@ from halo.data.sources.loading import load_dataset_from_source, split_train_test
 from halo.data.sources.paths import EVAL_SPLIT_NAMES, METADATA_FILE, parse_dataset_destination, parse_s3_uri
 from halo.data.sources.s3_client import S3Client
 from halo.data.vlm_render import apply_image_pixel_bounds
+from halo.env import env_flag
 from halo.hardware import available_cpu_count
+from halo.model_loading.gigatoken_process import start_gigatoken_process
 from halo.model_loading.tokenizer_setup import adopt_tokenizer_chat_template, resolve_tokenizer, set_run_chat_template
+from halo.runtime.ranks import is_multi_rank_run
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,14 @@ def apply_tokenizer_overrides(tokenizer, config: PreprocessingConfig) -> None:
 
 def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
     logger.info(f"Loading tokenizer from {config.model_name_or_path}")
+    if (
+        config.mode == "text"
+        and not (config.eos_token or config.bos_token)
+        and not is_multi_rank_run()
+        and env_flag("HALO_NATIVE_TEXT_ENCODE", default=True)
+    ):
+        # Builds gigatoken's encoder from the tokenizer files while the HF tokenizer loads below.
+        start_gigatoken_process(config.model_name_or_path)
     tokenizer = AutoTokenizer.from_pretrained(config.model_name_or_path, trust_remote_code=config.trust_remote_code)
     apply_tokenizer_overrides(tokenizer, config)
 

@@ -66,3 +66,7 @@ def test_the_loader_reads_large_text_in_windows_as_the_reader_does(tmp_path, mon
     for group in range(parquet.num_row_groups):
         assert loading._read_row_group(str(path), parquet, group).equals(parquet.read_row_group(group))
     assert calls
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

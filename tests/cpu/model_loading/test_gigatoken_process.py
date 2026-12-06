@@ -1,0 +1,118 @@
+"""The forked gigatoken process encodes a text bake exactly as this process would, or declines and leaves it here."""
+
+import os
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from halo.data.preprocessed.metadata import PreprocessingConfig
+from halo.data.preprocessed.tokenization import tokenize_dataset
+from halo.data.sources.loading import load_local_parquet
+from halo.model_loading import gigatoken_process as gp
+from halo.model_loading import tokenizer_backend as tb
+from tests.common.models import QWEN3_0_6B
+from tests.common.tokenizers import load_cached_tokenizer
+
+pytestmark = pytest.mark.skipif(gp.gigatoken is None, reason="the gigatoken extra is not installed")
+
+TEXTS = [
+    "The quick brown fox jumps over the lazy dog. 12345",
+    "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥  ",
+    "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
+    "<|im_start|>user\nspecial tokens in raw text<|im_end|>",
+    "word " * 3000,
+    " ",
+]
+
+
+@pytest.fixture(scope="module")
+def tokenizer():
+    return load_cached_tokenizer(QWEN3_0_6B)
+
+
+@pytest.fixture
+def dataset(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE", raising=False)
+    texts = [f"{TEXTS[index % len(TEXTS)]} {index}" for index in range(400)] + ["", None, "last"]
+    path = tmp_path / "texts.parquet"
+    pq.write_table(pa.table({"text": pa.array(texts, pa.string())}), path, row_group_size=150)
+    return load_local_parquet(str(path))["train"]
+
+
+def _config() -> PreprocessingConfig:
+    return PreprocessingConfig(
+        model_name_or_path=QWEN3_0_6B,
+        mode="text",
+        text_field="text",
+        append_eos=True,
+        max_length=64,
+        num_proc=1,
+        pack_sequences=True,
+        packing_strategy="bfd",
+    )
+
+
+def _reaped(pid: int) -> bool:
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        return True
+    return False
+
+
+def test_a_process_bake_writes_the_in_process_rows(tokenizer, dataset, monkeypatch):
+    here = tokenize_dataset(dataset, tokenizer, _config())
+    calls = []
+    original = gp.GigatokenProcess.encode_file_column_with_eos
+    monkeypatch.setattr(
+        gp.GigatokenProcess, "encode_file_column_with_eos", lambda *a, **k: calls.append(1) or original(*a, **k)
+    )
+    gp.start_gigatoken_process(tokenizer.name_or_path)
+    process = gp.started_processes[tokenizer.name_or_path]
+    there = tokenize_dataset(dataset, tokenizer, _config())
+    assert calls, "the bake did not go through the process"
+    assert there.features == here.features
+    assert there["input_ids"] == here["input_ids"]
+    assert tokenizer.name_or_path not in gp.started_processes
+    assert _reaped(process.pid)
+
+
+def test_a_column_that_is_not_the_files_is_declined(tokenizer, dataset):
+    process = gp.GigatokenProcess.start(tokenizer.name_or_path)
+    try:
+        path = dataset.cache_files[0]["filename"]
+        other = pa.chunked_array([pa.array(["not", "the", "file"])])
+        assert process.encode_file_column_with_eos(path, "text", gp.column_digest(other), 7, 4) is None
+        column = dataset.data.table.column("text")
+        rows = process.encode_file_column_with_eos(path, "text", gp.column_digest(column), 7, 4)
+        expected = tb._GigatokenBatchEncoder(tokenizer).encode_strings_with_eos(gp.kept_strings(column), 7, 4)
+        assert rows.to_pylist() == expected.to_pylist()
+    finally:
+        process.close()
+    assert _reaped(process.pid)
+
+
+def test_a_process_that_diverges_is_closed_and_the_encode_stays_here(tokenizer, monkeypatch):
+    monkeypatch.delenv("HALO_NATIVE_TEXT_ENCODE", raising=False)
+    gp.start_gigatoken_process(tokenizer.name_or_path)
+    process = gp.started_processes[tokenizer.name_or_path]
+    monkeypatch.setattr(gp.GigatokenProcess, "encode", lambda self, texts: [[0] for _ in texts])
+    encode = tb.build_batch_encoder(tokenizer)
+    assert isinstance(encode, tb._GigatokenBatchEncoder) and encode._process is None
+    assert _reaped(process.pid)
+    assert encode(TEXTS) == tokenizer(TEXTS, add_special_tokens=False, truncation=False)["input_ids"]
+
+
+def test_a_process_that_cannot_load_its_tokenizer_answers_none(tmp_path):
+    process = gp.GigatokenProcess.start(str(tmp_path / "missing"))
+    try:
+        assert process.encode(["text"]) is None
+    finally:
+        process.close()
+    assert _reaped(process.pid)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

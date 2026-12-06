@@ -233,7 +233,7 @@ def build_text_row_processor(
     # A bake that can skip the map reads these: the encoder that builds Arrow rows and its EOS, or None where the
     # rows need the map.
     process_batch.arrow_encoder = (
-        encode if encode_with_eos is not None and hasattr(encode, "encode_strings_with_eos") else None
+        encode if encode_with_eos is not None and hasattr(encode, "encode_column_with_eos") else None
     )
     process_batch.eos_id = eos_id
     return process_batch

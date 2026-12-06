@@ -1,11 +1,8 @@
 """A packed raw-text bake through gigatoken in one call over the whole text column, for a run of one process.
 
-``datasets``' map encodes a gigatoken text bake in worker processes that each start with an empty pretoken cache, so
-each redoes the merges of the same frequent words, and it hands every batch to Python as strings and back. Here the
-column's own Arrow buffers go to one ``encode_batch`` on gigatoken's thread pool, whose workers share their caches,
-and the rows come back as Arrow arrays assembled on threads. The rows are the ones the map would write, in the same
-order and with the same features.
-"""
+The column's Arrow buffers go to one ``encode_batch`` on gigatoken's thread pool, whose threads share their pretoken
+caches where forked map workers each start cold, and the rows come back as Arrow arrays: the rows, order and features
+the map would write."""
 
 from __future__ import annotations
 
@@ -13,7 +10,6 @@ import logging
 import os
 
 import pyarrow as pa
-import pyarrow.compute as pc
 from datasets import Dataset, Features, List, Value
 from datasets.info import DatasetInfo
 from datasets.table import InMemoryTable
@@ -37,11 +33,9 @@ def native_text_bake(
     column = dataset.data.table.column(text_field)
     if not (pa.types.is_string(column.type) or pa.types.is_large_string(column.type)):
         return None
-    strings = column.combine_chunks() if column.num_chunks != 1 else column.chunk(0)
-    kept = pc.and_(pc.is_valid(strings), pc.greater(pc.binary_length(strings), 0))
-    if not pc.all(kept).as_py():
-        strings = strings.filter(kept)
     threads = max(1, min(available_cpu_count(), os.cpu_count() or 1))
-    rows = encoder.encode_strings_with_eos(strings, eos_id, threads)
+    files = dataset.cache_files
+    source_file = files[0]["filename"] if len(files) == 1 else None
+    rows = encoder.encode_column_with_eos(column, source_file, text_field, eos_id, threads)
     table = InMemoryTable(pa.table({"input_ids": rows}, schema=INPUT_IDS_FEATURES.arrow_schema))
     return Dataset(table, info=DatasetInfo(features=INPUT_IDS_FEATURES), fingerprint=fingerprint)

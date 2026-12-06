@@ -16,6 +16,12 @@ from transformers.tokenization_utils_base import PaddingStrategy, TruncationStra
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from halo.env import env_flag
+from halo.model_loading.gigatoken_process import (
+    GigatokenProcess,
+    column_digest,
+    kept_strings,
+    take_gigatoken_process,
+)
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
@@ -234,9 +240,12 @@ class _GigatokenBatchEncoder:
     faster than ``encode_batch_fast``, and a map worker runs no Rayon pool of its own. gigatoken's tokenizer does not
     pickle, so the encoder travels to a map worker as the HF tokenizer alone and rebuilds it there on first use."""
 
-    def __init__(self, tokenizer: PreTrainedTokenizer, native: Any = None) -> None:
+    def __init__(
+        self, tokenizer: PreTrainedTokenizer, native: Any = None, process: GigatokenProcess | None = None
+    ) -> None:
         self._tokenizer = tokenizer
         self._native = native
+        self._process = process
         # The probes verified gigatoken under this setting; a tokenizer switched since encodes as ``__call__`` would.
         self._split_special_tokens = tokenizer.split_special_tokens
 
@@ -307,6 +316,22 @@ class _GigatokenBatchEncoder:
             chunks = list(pool.map(chunk, bounds[:-1], bounds[1:]))
         return pa.chunked_array(chunks, type=pa.list_(pa.int64()))
 
+    def encode_column_with_eos(
+        self, column: pa.ChunkedArray, source_file: str | None, field: str, eos_id: int, threads: int
+    ) -> pa.ChunkedArray:
+        """``column``'s non-null, non-empty strings → ``encode_strings_with_eos``'s rows. Where a gigatoken process
+        already holds a verified encoder and ``column`` is column ``field`` of the Arrow file ``source_file``, the
+        process encodes it there; otherwise, or if it declines, this process does."""
+        process, self._process = self._process, None
+        if process is not None:
+            rows = None
+            if source_file is not None and self._tokenizer.split_special_tokens == self._split_special_tokens:
+                rows = process.encode_file_column_with_eos(source_file, field, column_digest(column), eos_id, threads)
+            process.close()
+            if rows is not None:
+                return rows
+        return self.encode_strings_with_eos(kept_strings(column), eos_id, threads)
+
     def __reduce__(self):
         return (_rebuild_gigatoken_encoder, (self._tokenizer, self._split_special_tokens))
 
@@ -326,6 +351,15 @@ def _native_batch_encoder(
     ``HALO_NATIVE_TEXT_ENCODE=0`` switches it off."""
     if gigatoken is None or add_special_tokens or not env_flag("HALO_NATIVE_TEXT_ENCODE", default=True):
         return None
+    process = take_gigatoken_process(tokenizer.name_or_path)
+    if process is not None:
+        if process.encode(probes) == expected:
+            logger.info("Encoding text through a gigatoken process (ids verified against %s).", tokenizer.name_or_path)
+            return _GigatokenBatchEncoder(tokenizer, process=process)
+        logger.info(
+            "The gigatoken process diverges from %s on the probes; encoding in this process.", tokenizer.name_or_path
+        )
+        process.close()
     try:
         encoder = _GigatokenBatchEncoder(tokenizer, gigatoken.Tokenizer(tokenizer))
         actual = encoder(probes)
