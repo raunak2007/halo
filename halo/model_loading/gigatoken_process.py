@@ -74,17 +74,14 @@ def _shared_dir() -> str:
 class GigatokenProcess:
     """The parent's handle on a spawned gigatoken process."""
 
-    def __init__(
-        self, child: subprocess.Popen, conn: multiprocessing.connection.Connection, source: str, text_field: str
-    ) -> None:
-        self.child, self._conn, self.source, self.text_field = child, conn, source, text_field
+    def __init__(self, child: subprocess.Popen, conn: multiprocessing.connection.Connection, source: str) -> None:
+        self.child, self._conn, self.source = child, conn, source
         self._closed = False
-        self._prefetching = False
 
     @classmethod
-    def start(cls, source: str, text_field: str = "text") -> GigatokenProcess | None:
-        """Spawn a process building gigatoken's encoder from ``source`` (a tokenizer directory or Hub id), for a bake
-        of column ``text_field``, or ``None`` where gigatoken is not installed."""
+    def start(cls, source: str) -> GigatokenProcess | None:
+        """Spawn a process building gigatoken's encoder from ``source`` (a tokenizer directory or Hub id), or ``None``
+        where gigatoken is not installed."""
         if gigatoken is None:
             return None
         ours, theirs = socket.socketpair()
@@ -95,7 +92,7 @@ class GigatokenProcess:
                 stdin=subprocess.DEVNULL,
                 env={**_PROCESS_MALLOC_ENV, **os.environ},
             )
-        process = cls(child, multiprocessing.connection.Connection(ours.detach()), source, text_field)
+        process = cls(child, multiprocessing.connection.Connection(ours.detach()), source)
         atexit.register(process.reap)
         return process
 
@@ -114,17 +111,6 @@ class GigatokenProcess:
             logger.info("gigatoken process %d: %s", self.child.pid, payload)
             return None
         return payload
-
-    def prefetch(self, path: str) -> None:
-        """Let the process start encoding column ``text_field`` of the Arrow file at ``path`` before the bake asks for
-        it; the bake's request still checks the column's digest. Only the first file offered is prefetched."""
-        if self._closed or self._prefetching:
-            return
-        self._prefetching = True
-        try:
-            self._conn.send(("prefetch", path, self.text_field))
-        except (EOFError, OSError):
-            self.close()
 
     def encode(self, texts: list[str]) -> list[list[int]] | None:
         """Each of ``texts``'s ids through the process's encoder, one ``encode`` per text, as the probes run it."""
@@ -178,16 +164,10 @@ class GigatokenProcess:
             self.child.wait()
 
 
-def start_gigatoken_process(source: str, text_field: str = "text") -> None:
-    """Spawn a gigatoken process for ``source`` and a bake of column ``text_field``, unless one is already waiting."""
-    if source not in started_processes and (process := GigatokenProcess.start(source, text_field)) is not None:
+def start_gigatoken_process(source: str) -> None:
+    """Spawn a gigatoken process for ``source`` unless one is already waiting for it."""
+    if source not in started_processes and (process := GigatokenProcess.start(source)) is not None:
         started_processes[source] = process
-
-
-def prefetch_text_bake(path: str) -> None:
-    """Offer the Arrow file at ``path``, just loaded, to every process still waiting for its bake."""
-    for process in started_processes.values():
-        process.prefetch(path)
 
 
 def take_gigatoken_process(source: str) -> GigatokenProcess | None:
@@ -204,7 +184,6 @@ def _warm(native: Any) -> None:
 def _serve(conn: multiprocessing.connection.Connection, source: str) -> None:
     native = None
     failure = None
-    prefetched: dict[str, Any] = {}
     try:
         native = gigatoken.Tokenizer(source)
         _warm(native)
@@ -218,11 +197,6 @@ def _serve(conn: multiprocessing.connection.Connection, source: str) -> None:
         kind = request[0]
         if kind == "close":
             return
-        if kind == "prefetch":
-            if failure is None and not prefetched:
-                prefetched["key"] = request[1:]
-                prefetched["future"] = ThreadPoolExecutor(max_workers=1).submit(_encoded, native, *request[1:])
-            continue
         if failure is not None:
             conn.send(("error", failure))
             continue
@@ -230,32 +204,20 @@ def _serve(conn: multiprocessing.connection.Connection, source: str) -> None:
             if kind == "encode":
                 conn.send(("ok", [native.encode(text).tolist() for text in request[1]]))
             elif kind == "encode_file":
-                path, field, digest, eos_id, threads = request[1:]
-                encoded = None
-                if prefetched.get("key") == (path, field):
-                    with contextlib.suppress(Exception):  # a failed prefetch is redone below and reports its error
-                        encoded = prefetched["future"].result()
-                    if encoded is not None and encoded[0] != digest:
-                        encoded = None
-                if encoded is None:
-                    encoded = _encoded(native, path, field, digest)
-                conn.send(("ok", _write_rows(*encoded[1:], eos_id, threads)))
+                conn.send(("ok", _encode_file(native, *request[1:])))
             else:
                 conn.send(("error", f"unknown request {kind!r}"))
         except Exception as exc:  # noqa: BLE001
             conn.send(("error", repr(exc)))
 
 
-def _encoded(native: Any, path: str, field: str, digest: str | None = None) -> tuple[str, int, Any, Any]:
-    """Column ``field`` of the Arrow file at ``path`` encoded: its digest, its kept row count, and the ids' offsets
-    and values. Raises if the column is missing or, where ``digest`` is given, has another digest."""
+def _encode_file(native: Any, path: str, field: str, digest: str, eos_id: int, threads: int) -> Any:
     with pa.memory_map(path) as source:
         table = pa.ipc.open_stream(source).read_all()
     if field not in table.column_names:
         raise ValueError(f"{path} has no column {field!r}")
     column = table.column(field)
-    found = column_digest(column)
-    if digest is not None and found != digest:
+    if column_digest(column) != digest:
         raise ValueError(f"the column {field!r} of {path} is not the bake's")
     strings = kept_strings(column)
     width = np.int64 if pa.types.is_large_string(strings.type) else np.int32
@@ -268,12 +230,9 @@ def _encoded(native: Any, path: str, field: str, digest: str | None = None) -> t
         parameters={"__array__": "string"},
     )
     layout = awkward.to_layout(native.encode_batch(awkward.Array(text), parallel=True))
-    return found, len(strings), np.asarray(layout.offsets.data, dtype=np.int64), np.asarray(layout.content.data)
-
-
-def _write_rows(rows: int, ids_offsets: Any, ids: Any, eos_id: int, threads: int) -> tuple[str, list[int], int]:
-    """Each row's ids then ``eos_id``, written as int64 offsets and values into a shared-memory file on ``threads``
-    threads: the file's path, the row bounds of each thread's part, and the row count."""
+    ids_offsets = np.asarray(layout.offsets.data, dtype=np.int64)
+    ids = np.asarray(layout.content.data)
+    rows = len(strings)
     # Row i shifts right by i, one EOS slot per earlier row; each row's last slot takes its EOS.
     offsets = ids_offsets - ids_offsets[0] + np.arange(rows + 1, dtype=np.int64)
     shared = os.path.join(_shared_dir(), f"halo-gigatoken-{os.getpid()}-{uuid.uuid4().hex}.bin")
