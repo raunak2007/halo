@@ -22,6 +22,7 @@ from halo.data.render_columns import (
     resolve_declared_render_columns,
 )
 from halo.data.sources.corpus import build_corpus, placeholder_test_split, resolve_dataset_ratios, subset_dataset_dict
+from halo.data.sources.parquet_windows import read_string_column_in_windows
 from halo.data.sources.paths import (
     DATA_FILE_BUILDERS,
     METADATA_FILE,
@@ -38,6 +39,7 @@ from halo.data.sources.paths import (
 from halo.data.sources.replica_identity import reject_divergent_replicas
 from halo.data.sources.s3_dataset_store import load_dataset_from_s3_uri, share_control_files
 from halo.data.sources.sharded_dataset import ShardedDatasetLoader
+from halo.hardware import available_cpu_count
 from halo.log import info_logger
 from halo.runtime.collectives import combine_across_ranks
 from halo.runtime.consensus import (
@@ -62,6 +64,39 @@ _DEFAULT_DATA_SEED = 42
 _UNDECLARED = object()
 
 
+# A string column chunk this large decodes in page windows on several threads; smaller ones are not worth the split.
+_WINDOWED_COLUMN_BYTES = 32 << 20
+
+
+def _read_row_group(path: str, parquet: pq.ParquetFile, index: int) -> pa.Table:
+    """Row group ``index`` as ``read_row_group`` gives it, its large flat string columns decoded in page windows on
+    several threads (pyarrow decodes one column chunk on one thread), the rest the ordinary way."""
+    threads = max(1, min(available_cpu_count(), os.cpu_count() or 1))
+    group = parquet.metadata.row_group(index)
+    leaves = {group.column(leaf).path_in_schema: leaf for leaf in range(group.num_columns)}
+    schema = parquet.schema_arrow
+    windowed = {}
+    if threads > 1:
+        with pa.memory_map(path) as mapped:
+            view = memoryview(mapped.read_buffer())
+            for field in schema:
+                leaf = leaves.get(field.name)
+                if leaf is None or field.type != pa.string():
+                    continue
+                if group.column(leaf).total_compressed_size < _WINDOWED_COLUMN_BYTES:
+                    continue
+                try:
+                    windowed[field.name] = read_string_column_in_windows(view, parquet, index, leaf, threads)
+                except ValueError as error:
+                    logger.debug(f"{path}: column {field.name} read whole ({error})")
+    if not windowed:
+        return parquet.read_row_group(index, use_threads=True)
+    rest = [name for name in schema.names if name not in windowed]
+    others = parquet.read_row_group(index, columns=rest, use_threads=True) if rest else None
+    columns = [windowed[name] if name in windowed else others.column(name) for name in schema.names]
+    return pa.Table.from_arrays(columns, schema=schema)
+
+
 def load_local_parquet(path: str) -> DatasetDict:
     """One local Parquet file as ``load_dataset("parquet", data_files=path)`` gives it: a ``train`` split with the same
     features and rows, memory-mapped from an Arrow file in the datasets cache. pyarrow decodes each row group on its
@@ -81,7 +116,7 @@ def load_local_parquet(path: str) -> DatasetDict:
                 # One row group in memory at a time, as the builder holds one batch, written as one record batch, so
                 # a column reads back as one contiguous array per row group and a whole-column consumer copies nothing.
                 for index in range(parquet.num_row_groups):
-                    group = parquet.read_row_group(index, use_threads=True)
+                    group = _read_row_group(path, parquet, index)
                     with contextlib.suppress(pa.ArrowInvalid):  # over 2 GiB of one string column: keep its chunks
                         group = group.combine_chunks()
                     writer.write_table(group, max_chunksize=max(1, group.num_rows))

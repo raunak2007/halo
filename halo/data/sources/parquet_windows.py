@@ -1,0 +1,298 @@
+"""Decode one large flat string column chunk of a Parquet file on several threads.
+
+pyarrow decodes a column chunk on one thread, so a file written as one row group (the reference rows' samples are)
+decodes its text column serially. A column chunk is a run of independent pages, though, each holding whole rows of
+a flat column. This module cuts the chunk's pages into windows of whole pages, wraps each window in a minimal
+Parquet file of its own (the window's bytes plus a footer describing just that column, with the dictionary page in
+front where the window needs it), and has pyarrow's own reader decode the windows in parallel; concatenated in order
+they are the column. Anything this does not recognize raises ``ValueError``, and the caller reads the column the
+ordinary way.
+"""
+
+from __future__ import annotations
+
+import struct
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+# Thrift compact protocol field types.
+_I32, _I64, _BINARY, _LIST, _STRUCT = 5, 6, 8, 9, 12
+# parquet.thrift enums.
+_PAGE_DATA, _PAGE_DICTIONARY, _PAGE_DATA_V2 = 0, 2, 3
+_BYTE_ARRAY = 6
+_CONVERTED_UTF8 = 0
+_REQUIRED, _OPTIONAL = 0, 1
+_DICTIONARY_ENCODINGS = {2, 8}  # PLAIN_DICTIONARY, RLE_DICTIONARY
+_ENCODINGS = {
+    "PLAIN": 0,
+    "PLAIN_DICTIONARY": 2,
+    "RLE": 3,
+    "BIT_PACKED": 4,
+    "DELTA_BINARY_PACKED": 5,
+    "DELTA_LENGTH_BYTE_ARRAY": 6,
+    "DELTA_BYTE_ARRAY": 7,
+    "RLE_DICTIONARY": 8,
+    "BYTE_STREAM_SPLIT": 9,
+}
+_CODECS = {"UNCOMPRESSED": 0, "SNAPPY": 1, "GZIP": 2, "LZO": 3, "BROTLI": 4, "LZ4": 5, "ZSTD": 6, "LZ4_RAW": 7}
+
+
+@dataclass(frozen=True, slots=True)
+class _Page:
+    start: int  # the page header's first byte
+    end: int  # one past the page's last byte
+    rows: int
+    encoding: int
+
+
+def _varint(view: memoryview, at: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        if at >= len(view) or shift > 63:
+            raise ValueError("truncated or oversized compact integer")
+        byte = view[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return value, at
+        shift += 7
+
+
+def _zigzag(value: int) -> int:
+    return (value >> 1) ^ -(value & 1)
+
+
+def _skip_or_read(view: memoryview, at: int, kind: int, depth: int) -> tuple[object, int]:
+    """One compact value: integers and structs are decoded, the rest skipped (returned as None)."""
+    if kind in (1, 2):  # boolean true / false, held in the type nibble
+        return kind == 1, at
+    if kind == 3:  # byte
+        return None, at + 1
+    if kind in (4, 5, 6):  # i16, i32, i64
+        value, at = _varint(view, at)
+        return _zigzag(value), at
+    if kind == 7:  # double
+        return None, at + 8
+    if kind == _BINARY:
+        size, at = _varint(view, at)
+        return None, at + size
+    if kind in (_LIST, 10):  # list, set
+        header = view[at]
+        at += 1
+        size, element = header >> 4, header & 0x0F
+        if size == 15:
+            size, at = _varint(view, at)
+        for _ in range(size):
+            _, at = _skip_or_read(view, at, element, depth + 1)
+        return None, at
+    if kind == 11:  # map
+        size, at = _varint(view, at)
+        if size:
+            kinds = view[at]
+            at += 1
+            for _ in range(size):
+                _, at = _skip_or_read(view, at, kinds >> 4, depth + 1)
+                _, at = _skip_or_read(view, at, kinds & 0x0F, depth + 1)
+        return None, at
+    if kind == _STRUCT:
+        return _struct(view, at, depth + 1)
+    raise ValueError(f"unknown compact type {kind}")
+
+
+def _struct(view: memoryview, at: int, depth: int = 0) -> tuple[dict[int, object], int]:
+    if depth > 8:
+        raise ValueError("page header nested too deeply")
+    fields: dict[int, object] = {}
+    field = 0
+    while True:
+        if at >= len(view):
+            raise ValueError("truncated page header")
+        header = view[at]
+        at += 1
+        if header == 0:
+            return fields, at
+        delta, kind = header >> 4, header & 0x0F
+        if delta:
+            field += delta
+        else:
+            raw, at = _varint(view, at)
+            field = _zigzag(raw)
+        fields[field], at = _skip_or_read(view, at, kind, depth)
+
+
+def _pages(view: memoryview, column: pq.ColumnChunkMetaData) -> tuple[_Page | None, list[_Page]]:
+    """The chunk's dictionary page, if any, and its data pages, each checked to hold whole rows."""
+    first = column.dictionary_page_offset if column.has_dictionary_page else column.data_page_offset
+    end = first + column.total_compressed_size
+    if not 4 <= first < end <= len(view):
+        raise ValueError("column chunk outside the file")
+    at, dictionary, pages = first, None, []
+    while at < end:
+        header, payload = _struct(view, at)
+        compressed = header.get(3)
+        if not isinstance(compressed, int) or compressed < 0 or payload + compressed > end:
+            raise ValueError("page outside its column chunk")
+        kind = header.get(1)
+        if kind == _PAGE_DICTIONARY:
+            if dictionary is not None or pages:
+                raise ValueError("dictionary page after data pages")
+            dictionary = _Page(at, payload + compressed, 0, 0)
+        elif kind == _PAGE_DATA:
+            body = header.get(5)
+            if not isinstance(body, dict) or not isinstance(body.get(1), int) or body[1] <= 0:
+                raise ValueError("data page without a value count")
+            pages.append(_Page(at, payload + compressed, body[1], body.get(2, 0)))
+        elif kind == _PAGE_DATA_V2:
+            body = header.get(8)
+            if not isinstance(body, dict) or body.get(3) != body.get(1) or not body.get(3):
+                raise ValueError("data page v2 whose values are not whole rows")
+            pages.append(_Page(at, payload + compressed, body[3], body.get(4, 0)))
+        else:
+            raise ValueError(f"page type {kind} in a column chunk")
+        at = payload + compressed
+    if sum(page.rows for page in pages) != column.num_values or column.has_dictionary_page != (dictionary is not None):
+        raise ValueError("pages disagree with the column chunk's metadata")
+    return dictionary, pages
+
+
+# Compact-protocol writers for the window's footer.
+def _w_varint(value: int) -> bytes:
+    out = bytearray()
+    while value >= 0x80:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _w_int(value: int) -> bytes:
+    return _w_varint((value << 1) ^ (value >> 63))
+
+
+def _w_binary(data: bytes) -> bytes:
+    return _w_varint(len(data)) + data
+
+
+def _w_list(kind: int, items: list[bytes]) -> bytes:
+    head = bytes([(min(len(items), 15) << 4) | kind])
+    return head + (_w_varint(len(items)) if len(items) >= 15 else b"") + b"".join(items)
+
+
+def _w_struct(*fields: tuple[int, int, bytes]) -> bytes:
+    out, last = bytearray(), 0
+    for number, kind, payload in fields:
+        if not 0 < number - last < 16:
+            raise ValueError("footer fields out of order")
+        out.append(((number - last) << 4) | kind)
+        out += payload
+        last = number
+    out.append(0)
+    return bytes(out)
+
+
+def _window_file(
+    view: memoryview,
+    column: pq.ColumnChunkMetaData,
+    name: bytes,
+    nullable: bool,
+    dictionary: _Page | None,
+    pages: list[_Page],
+) -> bytes:
+    """A minimal Parquet file holding one string column: ``dictionary`` (if any) at offset 4, then ``pages``."""
+    if not any(page.encoding in _DICTIONARY_ENCODINGS for page in pages):
+        dictionary = None
+    head = bytes(view[dictionary.start : dictionary.end]) if dictionary else b""
+    body = view[pages[0].start : pages[-1].end]
+    rows = sum(page.rows for page in pages)
+    size = len(head) + len(body)
+    encodings = [_w_int(_ENCODINGS[encoding]) for encoding in column.encodings]
+    meta = [
+        (1, _I32, _w_int(_BYTE_ARRAY)),
+        (2, _LIST, _w_list(_I32, encodings)),
+        (3, _LIST, _w_list(_BINARY, [_w_binary(name)])),
+        (4, _I32, _w_int(_CODECS[column.compression])),
+        (5, _I64, _w_int(rows)),
+        # The window's compressed size stands in for its uncompressed one: readers use it only to size buffers.
+        (6, _I64, _w_int(max(size, column.total_uncompressed_size // max(1, column.num_values) * rows))),
+        (7, _I64, _w_int(size)),
+        (9, _I64, _w_int(4 + len(head))),
+    ]
+    if dictionary:
+        meta.append((11, _I64, _w_int(4)))
+    chunk = _w_struct((2, _I64, _w_int(4)), (3, _STRUCT, _w_struct(*meta)))
+    group = _w_struct((1, _LIST, _w_list(_STRUCT, [chunk])), (2, _I64, _w_int(size)), (3, _I64, _w_int(rows)))
+    schema = _w_list(
+        _STRUCT,
+        [
+            _w_struct((4, _BINARY, _w_binary(b"schema")), (5, _I32, _w_int(1))),
+            _w_struct(
+                (1, _I32, _w_int(_BYTE_ARRAY)),
+                (3, _I32, _w_int(_OPTIONAL if nullable else _REQUIRED)),
+                (4, _BINARY, _w_binary(name)),
+                (6, _I32, _w_int(_CONVERTED_UTF8)),
+            ),
+        ],
+    )
+    footer = _w_struct(
+        (1, _I32, _w_int(1)), (2, _LIST, schema), (3, _I64, _w_int(rows)), (4, _LIST, _w_list(_STRUCT, [group]))
+    )
+    return b"".join((b"PAR1", head, body, footer, struct.pack("<I", len(footer)), b"PAR1"))
+
+
+def _decode(window: bytes, field: pa.Field) -> pa.Array:
+    table = pq.read_table(pa.BufferReader(window), use_threads=False)
+    if table.num_columns != 1:
+        raise ValueError("window decoded to more than one column")
+    array = table.column(0).combine_chunks()
+    if array.type != field.type:
+        raise ValueError(f"window decoded as {array.type}, not {field.type}")
+    return array
+
+
+def read_string_column_in_windows(
+    view: memoryview,
+    parquet: pq.ParquetFile,
+    row_group: int,
+    column_index: int,
+    threads: int,
+    window_rows: int = 4096,
+) -> pa.ChunkedArray:
+    """Column ``column_index`` of ``row_group``, a flat string column, decoded in windows of about ``window_rows``
+    rows on ``threads`` threads: the chunks pyarrow's own reader would return, concatenated in order."""
+    view = memoryview(view).cast("B")  # pyarrow buffers export signed bytes; the parser needs 0-255
+    meta = parquet.metadata
+    column = meta.row_group(row_group).column(column_index)
+    leaf = parquet.schema.column(column_index)
+    if "." in column.path_in_schema or column.path_in_schema not in parquet.schema_arrow.names:
+        raise ValueError("not a top-level column")
+    field = parquet.schema_arrow.field(column.path_in_schema)
+    if (
+        field.type != pa.string()
+        or column.physical_type != "BYTE_ARRAY"
+        or leaf.max_repetition_level != 0
+        or leaf.max_definition_level > 1
+        or column.compression not in _CODECS
+        or any(encoding not in _ENCODINGS for encoding in column.encodings)
+    ):
+        raise ValueError("not a flat string column")
+    dictionary, pages = _pages(view, column)
+    windows, current, rows = [], [], 0
+    for page in pages:
+        current.append(page)
+        rows += page.rows
+        if rows >= window_rows:
+            windows.append(current)
+            current, rows = [], 0
+    if current:
+        windows.append(current)
+    name = column.path_in_schema.encode()
+    nullable = leaf.max_definition_level == 1
+    files = [_window_file(view, column, name, nullable, dictionary, window) for window in windows]
+    with ThreadPoolExecutor(max_workers=max(1, min(threads, len(files)))) as pool:
+        arrays = list(pool.map(_decode, files, [field] * len(files)))
+    if sum(len(array) for array in arrays) != column.num_values:
+        raise ValueError("windows decoded to the wrong number of rows")
+    return pa.chunked_array(arrays, type=field.type)
