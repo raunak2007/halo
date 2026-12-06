@@ -1,13 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 1.768,
- "load_s": 0.654,
- "cpu_seconds": 11.64,
+ "tokenize_s": 2.302,
+ "load_s": 1.798,
+ "cpu_seconds": 13.27,
  "cgroup_cpu_seconds": null,
  "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 103997880,
- "tokens_per_second": 58819879.77675107,
+ "tokens_per_second": 45170355.32621891,
  "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62",
  "batch_digests": {
   "0": [
@@ -455,7 +455,7 @@
  "tokenizer_backend": "hf",
  "max_length": 4096,
  "packing_strategy": "bfd",
- "halo_commit": "21c156bfd5a79b98cff7858bd884a1bdda463f46",
+ "halo_commit": "c485fe07fd0229fac86ab54348f4173c73d6472b",
  "versions": {
   "python": "3.12.3",
   "transformers": "5.24.1",
