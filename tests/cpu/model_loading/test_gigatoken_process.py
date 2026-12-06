@@ -1,5 +1,6 @@
 """The spawned gigatoken process encodes a text bake exactly as this process would, or declines and leaves it here."""
 
+import os
 import subprocess
 
 import pyarrow as pa
@@ -103,6 +104,46 @@ def test_a_process_bake_writes_the_in_process_rows(tokenizer, dataset, monkeypat
     assert there.features == here.features
     assert there["input_ids"] == here["input_ids"]
     assert tokenizer.name_or_path not in gp.started_processes
+    assert _exited(process)
+
+
+def test_a_bake_whose_file_was_prefetched_writes_the_in_process_rows(tokenizer, dataset, monkeypatch, tmp_path):
+    here = tokenize_dataset(dataset, tokenizer, _config())
+    gp.start_gigatoken_process(tokenizer.name_or_path, "text")
+    process = gp.started_processes[tokenizer.name_or_path]
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "fresh"))  # a new cache file, offered as it is loaded
+    reloaded = load_local_parquet(str(tmp_path / "texts.parquet"))["train"]
+    assert process._prefetching
+    there = tokenize_dataset(reloaded, tokenizer, _config())
+    assert there["input_ids"] == here["input_ids"]
+    assert _exited(process)
+
+
+@pytest.mark.parametrize("prefetched_field", ["text", "missing"])
+def test_a_prefetched_column_is_still_checked_against_the_bake(tokenizer, dataset, prefetched_field):
+    process = gp.GigatokenProcess.start(tokenizer.name_or_path, prefetched_field)
+    try:
+        path = dataset.cache_files[0]["filename"]
+        process.prefetch(path)
+        other = pa.chunked_array([pa.array(["not", "the", "file"])])
+        assert process.encode_file_column_with_eos(path, "text", gp.column_digest(other), 7, 4) is None
+        column = dataset.data.table.column("text")
+        rows = process.encode_file_column_with_eos(path, "text", gp.column_digest(column), 7, 4)
+        expected = tb._GigatokenBatchEncoder(tokenizer).encode_strings_with_eos(gp.kept_strings(column), 7, 4)
+        assert rows.to_pylist() == expected.to_pylist()
+    finally:
+        process.close()
+    assert _exited(process)
+
+
+def test_the_process_runs_below_the_parents_priority(tokenizer):
+    process = gp.GigatokenProcess.start(tokenizer.name_or_path)
+    try:
+        assert process.encode(["warm"]) is not None  # past start-up, where the process lowers its priority
+        parent = os.getpriority(os.PRIO_PROCESS, 0)
+        assert os.getpriority(os.PRIO_PROCESS, process.child.pid) == min(parent + gp._PROCESS_NICENESS, 19)
+    finally:
+        process.close()
     assert _exited(process)
 
 

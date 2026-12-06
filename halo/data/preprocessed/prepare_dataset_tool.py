@@ -93,7 +93,7 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
         and env_flag("HALO_NATIVE_TEXT_ENCODE", default=True)
     ):
         # Builds gigatoken's encoder from the tokenizer files while the HF tokenizer loads below.
-        start_gigatoken_process(config.model_name_or_path)
+        start_gigatoken_process(config.model_name_or_path, config.text_field)
     tokenizer = AutoTokenizer.from_pretrained(config.model_name_or_path, trust_remote_code=config.trust_remote_code)
     apply_tokenizer_overrides(tokenizer, config)
 

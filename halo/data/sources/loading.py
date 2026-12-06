@@ -41,6 +41,7 @@ from halo.data.sources.s3_dataset_store import load_dataset_from_s3_uri, share_c
 from halo.data.sources.sharded_dataset import ShardedDatasetLoader
 from halo.hardware import available_cpu_count
 from halo.log import info_logger
+from halo.model_loading.gigatoken_process import prefetch_text_bake
 from halo.runtime.collectives import combine_across_ranks
 from halo.runtime.consensus import (
     agree_probe_across_ranks,
@@ -124,6 +125,7 @@ def load_local_parquet(path: str) -> DatasetDict:
         finally:
             if os.path.exists(partial):
                 os.remove(partial)
+    prefetch_text_bake(cache_file)  # a text bake's encoder process may start on it before the bake asks
     return DatasetDict({"train": Dataset.from_file(cache_file)})
 
 
