@@ -158,11 +158,19 @@ def take_gigatoken_process(source: str) -> GigatokenProcess | None:
     return started_processes.pop(source, None)
 
 
+def _warm(native: Any) -> None:
+    """Load what the first bake would otherwise load on its clock, while the parent is still loading: pyarrow's compute
+    kernels, which a fresh interpreter loads on first use, awkward's layouts and gigatoken's Rayon pool."""
+    kept_strings(pa.chunked_array([pa.array(["warm", "", None])]))
+    native.encode_batch(awkward.Array(["warm up the pool"] * 64), parallel=True)
+
+
 def _serve(conn: multiprocessing.connection.Connection, source: str) -> None:
     native = None
     failure = None
     try:
         native = gigatoken.Tokenizer(source)
+        _warm(native)
     except Exception as exc:  # noqa: BLE001 (reported on the first request)
         failure = f"gigatoken cannot load {source} ({exc!r})"
     while True:
