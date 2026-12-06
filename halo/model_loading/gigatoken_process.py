@@ -32,6 +32,11 @@ except ImportError:  # gigatoken is an optional extra; without it the bake keeps
 
 logger = logging.getLogger(__name__)
 
+# glibc's heap settings for the process, unless the environment sets them: by default the heap is trimmed back to the
+# OS as gigatoken's threads free their growing output and faulted in again as they regrow it, a third of the encode on
+# 16 CPUs. Other C libraries ignore them.
+_PROCESS_MALLOC_ENV = {"MALLOC_TOP_PAD_": str(256 << 20), "MALLOC_TRIM_THRESHOLD_": str(1 << 30)}
+
 # Processes started for a tokenizer source and not yet taken by a bake, by source.
 started_processes: dict[str, GigatokenProcess] = {}
 
@@ -85,6 +90,7 @@ class GigatokenProcess:
                 [sys.executable, "-I", os.path.abspath(__file__), str(theirs.fileno()), source],
                 pass_fds=(theirs.fileno(),),
                 stdin=subprocess.DEVNULL,
+                env={**_PROCESS_MALLOC_ENV, **os.environ},
             )
         process = cls(child, multiprocessing.connection.Connection(ours.detach()), source)
         atexit.register(process.reap)
@@ -159,7 +165,7 @@ class GigatokenProcess:
 
 
 def start_gigatoken_process(source: str) -> None:
-    """Fork a gigatoken process for ``source`` unless one is already waiting for it."""
+    """Spawn a gigatoken process for ``source`` unless one is already waiting for it."""
     if source not in started_processes and (process := GigatokenProcess.start(source)) is not None:
         started_processes[source] = process
 

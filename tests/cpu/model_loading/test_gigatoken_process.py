@@ -69,6 +69,26 @@ def test_kept_strings_drops_exactly_the_null_and_empty_documents(texts, kind):
     assert gp.kept_strings(column).to_pylist() == [text for text in texts if text]
 
 
+@pytest.mark.parametrize("preset", [None, "4096"])
+def test_the_process_heap_is_padded_unless_the_environment_says_otherwise(monkeypatch, preset):
+    if preset is None:
+        monkeypatch.delenv("MALLOC_TOP_PAD_", raising=False)
+    else:
+        monkeypatch.setenv("MALLOC_TOP_PAD_", preset)
+    monkeypatch.delenv("MALLOC_TRIM_THRESHOLD_", raising=False)
+    seen = {}
+
+    def popen(args, **kwargs):
+        seen.update(kwargs["env"])
+        raise OSError("not started")
+
+    monkeypatch.setattr(gp.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        gp.GigatokenProcess.start("unused")
+    assert seen["MALLOC_TOP_PAD_"] == (preset or str(256 << 20))
+    assert seen["MALLOC_TRIM_THRESHOLD_"] == str(1 << 30)
+
+
 def test_a_process_bake_writes_the_in_process_rows(tokenizer, dataset, monkeypatch):
     here = tokenize_dataset(dataset, tokenizer, _config())
     calls = []
