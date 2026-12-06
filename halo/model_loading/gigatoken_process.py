@@ -1,8 +1,8 @@
-"""A forked process that builds gigatoken's encoder while the parent loads the HF tokenizer, then encodes a text bake.
+"""A spawned process that builds gigatoken's encoder while the parent loads the HF tokenizer, then encodes a text bake.
 
-Both builds hold the GIL, so they overlap only across processes. The fork comes before gigatoken starts its Rayon pool
-in the parent; the bake checks the process on the equivalence probes, and text and ids cross by memory-mapped files.
-Any mismatch or failure leaves the encode to the parent's own gigatoken encoder."""
+Both builds hold the GIL, so they overlap only across processes; a spawned one shares no pages a parent's writes would
+copy, as a forked one does. It runs this file as a script, without Halo. The bake checks it on the equivalence probes,
+and text and ids cross by memory-mapped files; any mismatch or failure leaves the encode to the parent."""
 
 from __future__ import annotations
 
@@ -12,6 +12,9 @@ import hashlib
 import logging
 import multiprocessing.connection
 import os
+import socket
+import subprocess
+import sys
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -58,32 +61,26 @@ def _shared_dir() -> str:
 
 
 class GigatokenProcess:
-    """The parent's handle on a forked process process."""
+    """The parent's handle on a spawned gigatoken process."""
 
-    def __init__(self, pid: int, conn: multiprocessing.connection.Connection, source: str) -> None:
-        self.pid, self._conn, self.source = pid, conn, source
+    def __init__(self, child: subprocess.Popen, conn: multiprocessing.connection.Connection, source: str) -> None:
+        self.child, self._conn, self.source = child, conn, source
         self._closed = False
 
     @classmethod
     def start(cls, source: str) -> GigatokenProcess | None:
-        """Fork a process building gigatoken's encoder from ``source`` (a tokenizer directory or Hub id), or ``None``
-        where this process cannot fork one. Call it before this process first encodes through gigatoken: its Rayon
-        pool does not survive a fork."""
-        if gigatoken is None or not hasattr(os, "fork"):
+        """Spawn a process building gigatoken's encoder from ``source`` (a tokenizer directory or Hub id), or ``None``
+        where gigatoken is not installed."""
+        if gigatoken is None:
             return None
-        parent_conn, child_conn = multiprocessing.Pipe()
-        pid = os.fork()
-        if pid == 0:  # the process: serve, and never return into the parent's code
-            code = 0
-            try:
-                parent_conn.close()
-                _serve(child_conn, source)
-            except BaseException:  # noqa: BLE001
-                code = 1
-            finally:
-                os._exit(code)
-        child_conn.close()
-        process = cls(pid, parent_conn, source)
+        ours, theirs = socket.socketpair()
+        with theirs:
+            child = subprocess.Popen(
+                [sys.executable, "-I", os.path.abspath(__file__), str(theirs.fileno()), source],
+                pass_fds=(theirs.fileno(),),
+                stdin=subprocess.DEVNULL,
+            )
+        process = cls(child, multiprocessing.connection.Connection(ours.detach()), source)
         atexit.register(process.close)
         return process
 
@@ -95,11 +92,11 @@ class GigatokenProcess:
             self._conn.send(request)
             status, payload = self._conn.recv()
         except (EOFError, OSError) as exc:
-            logger.info("gigatoken process %d is gone (%s).", self.pid, exc)
+            logger.info("gigatoken process %d is gone (%s).", self.child.pid, exc)
             self.close()
             return None
         if status != "ok":
-            logger.info("gigatoken process %d: %s", self.pid, payload)
+            logger.info("gigatoken process %d: %s", self.child.pid, payload)
             return None
         return payload
 
@@ -143,8 +140,11 @@ class GigatokenProcess:
             self._conn.send(("close",))
         with contextlib.suppress(Exception):
             self._conn.close()
-        with contextlib.suppress(ChildProcessError, OSError):
-            os.waitpid(self.pid, 0)
+        try:
+            self.child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+            self.child.wait()
 
 
 def start_gigatoken_process(source: str) -> None:
@@ -233,3 +233,7 @@ def _encode_file(native: Any, path: str, field: str, digest: str, eos_id: int, t
         list(pool.map(fill, bounds[:-1], bounds[1:]))
     out.flush()
     return shared, [int(bound) for bound in bounds], rows
+
+
+if __name__ == "__main__":
+    _serve(multiprocessing.connection.Connection(int(sys.argv[1])), sys.argv[2])

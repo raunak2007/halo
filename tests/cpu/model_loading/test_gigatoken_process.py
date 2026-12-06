@@ -1,6 +1,4 @@
-"""The forked gigatoken process encodes a text bake exactly as this process would, or declines and leaves it here."""
-
-import os
+"""The spawned gigatoken process encodes a text bake exactly as this process would, or declines and leaves it here."""
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -54,12 +52,8 @@ def _config() -> PreprocessingConfig:
     )
 
 
-def _reaped(pid: int) -> bool:
-    try:
-        os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        return True
-    return False
+def _exited(process: gp.GigatokenProcess) -> bool:
+    return process.child.poll() is not None
 
 
 def test_a_process_bake_writes_the_in_process_rows(tokenizer, dataset, monkeypatch):
@@ -76,7 +70,7 @@ def test_a_process_bake_writes_the_in_process_rows(tokenizer, dataset, monkeypat
     assert there.features == here.features
     assert there["input_ids"] == here["input_ids"]
     assert tokenizer.name_or_path not in gp.started_processes
-    assert _reaped(process.pid)
+    assert _exited(process)
 
 
 def test_a_column_that_is_not_the_files_is_declined(tokenizer, dataset):
@@ -91,7 +85,7 @@ def test_a_column_that_is_not_the_files_is_declined(tokenizer, dataset):
         assert rows.to_pylist() == expected.to_pylist()
     finally:
         process.close()
-    assert _reaped(process.pid)
+    assert _exited(process)
 
 
 def test_a_process_that_diverges_is_closed_and_the_encode_stays_here(tokenizer, monkeypatch):
@@ -101,7 +95,7 @@ def test_a_process_that_diverges_is_closed_and_the_encode_stays_here(tokenizer, 
     monkeypatch.setattr(gp.GigatokenProcess, "encode", lambda self, texts: [[0] for _ in texts])
     encode = tb.build_batch_encoder(tokenizer)
     assert isinstance(encode, tb._GigatokenBatchEncoder) and encode._process is None
-    assert _reaped(process.pid)
+    assert _exited(process)
     assert encode(TEXTS) == tokenizer(TEXTS, add_special_tokens=False, truncation=False)["input_ids"]
 
 
@@ -111,7 +105,7 @@ def test_a_process_that_cannot_load_its_tokenizer_answers_none(tmp_path):
         assert process.encode(["text"]) is None
     finally:
         process.close()
-    assert _reaped(process.pid)
+    assert _exited(process)
 
 
 if __name__ == "__main__":
