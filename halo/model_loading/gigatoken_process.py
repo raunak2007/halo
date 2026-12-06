@@ -248,10 +248,11 @@ def _encode_file(native: Any, path: str, field: str, digest: str, eos_id: int, t
     def fill(start: int, stop: int) -> None:
         first, last = int(offsets[start]), int(offsets[stop])
         values = out_values[first:last]
-        values.fill(eos_id)
+        ends = offsets[start + 1 : stop + 1] - first - 1
         keep = np.ones(last - first, dtype=bool)
-        keep[offsets[start + 1 : stop + 1] - first - 1] = False
+        keep[ends] = False
         values[keep] = ids[ids_offsets[start] : ids_offsets[stop]]
+        values[ends] = eos_id
 
     with ThreadPoolExecutor(max_workers=len(bounds) - 1) as pool:
         list(pool.map(fill, bounds[:-1], bounds[1:]))
