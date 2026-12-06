@@ -36,10 +36,10 @@ def test_windows_decode_to_the_column(tmp_path, compression, dictionary, version
         row_group_size=12000,
     )
     parquet = pq.ParquetFile(path)
-    view = memoryview(pa.memory_map(str(path)).read_buffer())
+    source = pa.memory_map(str(path)).read_buffer()
     for group in range(parquet.num_row_groups):
         expected = parquet.read_row_group(group).column("text")
-        got = read_string_column_in_windows(view, parquet, group, 1, threads=4, window_rows=500)
+        got = read_string_column_in_windows(source, parquet, group, 1, threads=4, window_rows=500)
         assert got.num_chunks > 1
         assert got.equals(expected)
 
@@ -48,10 +48,10 @@ def test_a_non_string_or_nested_column_is_declined(tmp_path):
     path = tmp_path / "t.parquet"
     pq.write_table(pa.table({"n": [1, 2], "l": [["a"], ["b", "c"]]}), path)
     parquet = pq.ParquetFile(path)
-    view = memoryview(pa.memory_map(str(path)).read_buffer())
+    source = pa.memory_map(str(path)).read_buffer()
     for leaf in range(parquet.metadata.num_columns):
         with pytest.raises(ValueError):
-            read_string_column_in_windows(view, parquet, 0, leaf, threads=2)
+            read_string_column_in_windows(source, parquet, 0, leaf, threads=2)
 
 
 def test_the_loader_reads_large_text_in_windows_as_the_reader_does(tmp_path, monkeypatch):

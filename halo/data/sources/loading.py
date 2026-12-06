@@ -78,7 +78,7 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int) -> pa.Table:
     windowed = {}
     if threads > 1:
         with pa.memory_map(path) as mapped:
-            view = memoryview(mapped.read_buffer())
+            source = mapped.read_buffer()
             for field in schema:
                 leaf = leaves.get(field.name)
                 if leaf is None or field.type != pa.string():
@@ -86,7 +86,7 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int) -> pa.Table:
                 if group.column(leaf).total_compressed_size < _WINDOWED_COLUMN_BYTES:
                     continue
                 try:
-                    windowed[field.name] = read_string_column_in_windows(view, parquet, index, leaf, threads)
+                    windowed[field.name] = read_string_column_in_windows(source, parquet, index, leaf, threads)
                 except ValueError as error:
                     logger.debug(f"{path}: column {field.name} read whole ({error})")
     if not windowed:

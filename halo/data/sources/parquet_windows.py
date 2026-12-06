@@ -193,36 +193,33 @@ def _w_struct(*fields: tuple[int, int, bytes]) -> bytes:
     return bytes(out)
 
 
-def _window_file(
-    view: memoryview,
+def _footer(
     column: pq.ColumnChunkMetaData,
     name: bytes,
     nullable: bool,
-    dictionary: _Page | None,
-    pages: list[_Page],
+    rows: int,
+    data_offset: int,
+    size: int,
+    dictionary_offset: int | None,
 ) -> bytes:
-    """A minimal Parquet file holding one string column: ``dictionary`` (if any) at offset 4, then ``pages``."""
-    if not any(page.encoding in _DICTIONARY_ENCODINGS for page in pages):
-        dictionary = None
-    head = bytes(view[dictionary.start : dictionary.end]) if dictionary else b""
-    body = view[pages[0].start : pages[-1].end]
-    rows = sum(page.rows for page in pages)
-    size = len(head) + len(body)
+    """The compact-protocol footer of a one-column, one-row-group Parquet file whose column chunk spans ``size``
+    bytes from ``dictionary_offset`` (if any, else ``data_offset``), its data pages starting at ``data_offset``."""
     encodings = [_w_int(_ENCODINGS[encoding]) for encoding in column.encodings]
+    first = data_offset if dictionary_offset is None else dictionary_offset
     meta = [
         (1, _I32, _w_int(_BYTE_ARRAY)),
         (2, _LIST, _w_list(_I32, encodings)),
         (3, _LIST, _w_list(_BINARY, [_w_binary(name)])),
         (4, _I32, _w_int(_CODECS[column.compression])),
         (5, _I64, _w_int(rows)),
-        # The window's compressed size stands in for its uncompressed one: readers use it only to size buffers.
+        # An estimate: readers use the uncompressed size only to size buffers.
         (6, _I64, _w_int(max(size, column.total_uncompressed_size // max(1, column.num_values) * rows))),
         (7, _I64, _w_int(size)),
-        (9, _I64, _w_int(4 + len(head))),
+        (9, _I64, _w_int(data_offset)),
     ]
-    if dictionary:
-        meta.append((11, _I64, _w_int(4)))
-    chunk = _w_struct((2, _I64, _w_int(4)), (3, _STRUCT, _w_struct(*meta)))
+    if dictionary_offset is not None:
+        meta.append((11, _I64, _w_int(dictionary_offset)))
+    chunk = _w_struct((2, _I64, _w_int(first)), (3, _STRUCT, _w_struct(*meta)))
     group = _w_struct((1, _LIST, _w_list(_STRUCT, [chunk])), (2, _I64, _w_int(size)), (3, _I64, _w_int(rows)))
     schema = _w_list(
         _STRUCT,
@@ -236,16 +233,40 @@ def _window_file(
             ),
         ],
     )
-    footer = _w_struct(
+    return _w_struct(
         (1, _I32, _w_int(1)), (2, _LIST, schema), (3, _I64, _w_int(rows)), (4, _LIST, _w_list(_STRUCT, [group]))
     )
-    return b"".join((b"PAR1", head, body, footer, struct.pack("<I", len(footer)), b"PAR1"))
 
 
-def _decode(window: bytes, field: pa.Field) -> pa.Array:
-    table = pq.read_table(pa.BufferReader(window), use_threads=False)
-    if table.num_columns != 1:
-        raise ValueError("window decoded to more than one column")
+def _decode_window(
+    source: pa.Buffer,
+    view: memoryview,
+    column: pq.ColumnChunkMetaData,
+    name: bytes,
+    nullable: bool,
+    dictionary: _Page | None,
+    pages: list[_Page],
+    field: pa.Field,
+) -> pa.Array:
+    """One window of pages, decoded by pyarrow's reader. A window that does not need the dictionary page reads in
+    place from ``source``, the whole file, through a footer of its own; one that does is copied behind the
+    dictionary page into a small file of its own, as a column chunk's pages must be contiguous."""
+    rows = sum(page.rows for page in pages)
+    if not any(page.encoding in _DICTIONARY_ENCODINGS for page in pages):
+        size = pages[-1].end - pages[0].start
+        footer = _footer(column, name, nullable, rows, pages[0].start, size, None)
+        metadata = pq.read_metadata(
+            pa.BufferReader(b"".join((b"PAR1", footer, struct.pack("<I", len(footer)), b"PAR1")))
+        )
+        table = pq.ParquetFile(pa.BufferReader(source), metadata=metadata, pre_buffer=False).read(use_threads=False)
+    else:
+        head = bytes(view[dictionary.start : dictionary.end])
+        body = view[pages[0].start : pages[-1].end]
+        footer = _footer(column, name, nullable, rows, 4 + len(head), len(head) + len(body), 4)
+        window = b"".join((b"PAR1", head, body, footer, struct.pack("<I", len(footer)), b"PAR1"))
+        table = pq.read_table(pa.BufferReader(window), use_threads=False)
+    if table.num_columns != 1 or table.num_rows != rows:
+        raise ValueError("window decoded to the wrong shape")
     array = table.column(0).combine_chunks()
     if array.type != field.type:
         raise ValueError(f"window decoded as {array.type}, not {field.type}")
@@ -253,7 +274,7 @@ def _decode(window: bytes, field: pa.Field) -> pa.Array:
 
 
 def read_string_column_in_windows(
-    view: memoryview,
+    source: pa.Buffer,
     parquet: pq.ParquetFile,
     row_group: int,
     column_index: int,
@@ -262,7 +283,7 @@ def read_string_column_in_windows(
 ) -> pa.ChunkedArray:
     """Column ``column_index`` of ``row_group``, a flat string column, decoded in windows of about ``window_rows``
     rows on ``threads`` threads: the chunks pyarrow's own reader would return, concatenated in order."""
-    view = memoryview(view).cast("B")  # pyarrow buffers export signed bytes; the parser needs 0-255
+    view = memoryview(source).cast("B")  # pyarrow buffers export signed bytes; the parser needs 0-255
     meta = parquet.metadata
     column = meta.row_group(row_group).column(column_index)
     leaf = parquet.schema.column(column_index)
@@ -290,9 +311,12 @@ def read_string_column_in_windows(
         windows.append(current)
     name = column.path_in_schema.encode()
     nullable = leaf.max_definition_level == 1
-    files = [_window_file(view, column, name, nullable, dictionary, window) for window in windows]
-    with ThreadPoolExecutor(max_workers=max(1, min(threads, len(files)))) as pool:
-        arrays = list(pool.map(_decode, files, [field] * len(files)))
+
+    def decode(window: list[_Page]) -> pa.Array:
+        return _decode_window(source, view, column, name, nullable, dictionary, window, field)
+
+    with ThreadPoolExecutor(max_workers=max(1, min(threads, len(windows)))) as pool:
+        arrays = list(pool.map(decode, windows))
     if sum(len(array) for array in arrays) != column.num_values:
         raise ValueError("windows decoded to the wrong number of rows")
     return pa.chunked_array(arrays, type=field.type)
