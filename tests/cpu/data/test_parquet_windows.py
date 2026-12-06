@@ -1,12 +1,13 @@
 """The windowed Parquet string-column decode returns what pyarrow's own reader returns, or declines."""
 
 import random
+from concurrent.futures import ThreadPoolExecutor
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from halo.data.sources import loading
+from halo.data.sources import loading, parquet_windows
 from halo.data.sources.parquet_windows import read_string_column_in_windows
 
 
@@ -40,8 +41,18 @@ def test_windows_decode_to_the_column(tmp_path, compression, dictionary, version
     for group in range(parquet.num_row_groups):
         expected = parquet.read_row_group(group).column("text")
         got = read_string_column_in_windows(source, parquet, group, 1, threads=4, window_rows=500)
-        assert got.num_chunks > 1
+        assert got.num_chunks > 1 if nulls else got.num_chunks == 1  # null-free windows are joined into one
         assert got.equals(expected)
+
+
+@pytest.mark.parametrize("texts", [["", ""], ["a", "", "bc"], [], ["x" * 5000]])
+def test_concatenation_keeps_empty_and_sliced_windows(texts):
+    arrays = [pa.array(["drop", *texts, "end"], pa.string())[1:], pa.array([], pa.string()), pa.array(["", "z"])]
+    with ThreadPoolExecutor(2) as pool:
+        joined = parquet_windows._concatenate(arrays, pool)
+    assert joined.to_pylist() == [*texts, "end", "", "z"]
+    with ThreadPoolExecutor(2) as pool:
+        assert parquet_windows._concatenate([pa.array(["a", None])], pool) is None
 
 
 def test_a_non_string_or_nested_column_is_declined(tmp_path):

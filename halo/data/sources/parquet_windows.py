@@ -10,6 +10,7 @@ import struct
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -268,6 +269,35 @@ def _decode_window(
     return array
 
 
+def _concatenate(arrays: list[pa.Array], pool: ThreadPoolExecutor) -> pa.Array | None:
+    """``arrays``, null-free string arrays, as one array whose values are copied on ``pool``'s threads; ``None`` where
+    the column holds a null or overflows 32-bit offsets, which pyarrow's single-threaded concatenation then handles."""
+    if any(array.null_count for array in arrays):
+        return None
+    offsets = [
+        np.frombuffer(array.buffers()[1], np.int32)[array.offset : array.offset + len(array) + 1]
+        if len(array)
+        else np.zeros(1, np.int32)
+        for array in arrays
+    ]
+    starts = np.cumsum([0, *(int(bounds[-1]) - int(bounds[0]) for bounds in offsets)])
+    if starts[-1] > np.iinfo(np.int32).max:
+        return None
+    rows = np.cumsum([0, *(len(array) for array in arrays)])
+    values = np.empty(int(starts[-1]), np.uint8)
+    joined = np.zeros(int(rows[-1]) + 1, np.int32)
+
+    def copy(index: int) -> None:
+        bounds, start = offsets[index], int(starts[index])
+        if starts[index + 1] > start:
+            source = np.frombuffer(arrays[index].buffers()[2], np.uint8)
+            values[start : int(starts[index + 1])] = source[bounds[0] : bounds[-1]]
+        joined[rows[index] + 1 : rows[index + 1] + 1] = bounds[1:] - bounds[0] + start
+
+    list(pool.map(copy, range(len(arrays))))
+    return pa.StringArray.from_buffers(int(rows[-1]), pa.py_buffer(joined), pa.py_buffer(values))
+
+
 def read_string_column_in_windows(
     source: pa.Buffer,
     parquet: pq.ParquetFile,
@@ -277,7 +307,8 @@ def read_string_column_in_windows(
     window_rows: int = 4096,
 ) -> pa.ChunkedArray:
     """Column ``column_index`` of ``row_group``, a flat string column, decoded in windows of about ``window_rows``
-    rows on ``threads`` threads: the chunks pyarrow's own reader would return, concatenated in order."""
+    rows on ``threads`` threads and concatenated in order: the column pyarrow's own reader would return, as one chunk
+    where it holds no null."""
     view = memoryview(source).cast("B")  # pyarrow buffers export signed bytes; the parser needs 0-255
     meta = parquet.metadata
     column = meta.row_group(row_group).column(column_index)
@@ -312,6 +343,7 @@ def read_string_column_in_windows(
 
     with ThreadPoolExecutor(max_workers=max(1, min(threads, len(windows)))) as pool:
         arrays = list(pool.map(decode, windows))
-    if sum(len(array) for array in arrays) != column.num_values:
-        raise ValueError("windows decoded to the wrong number of rows")
-    return pa.chunked_array(arrays, type=field.type)
+        if sum(len(array) for array in arrays) != column.num_values:
+            raise ValueError("windows decoded to the wrong number of rows")
+        joined = _concatenate(arrays, pool)
+    return pa.chunked_array([joined] if joined is not None else arrays, type=field.type)
