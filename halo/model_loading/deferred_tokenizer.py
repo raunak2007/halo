@@ -6,6 +6,7 @@ id and a gigatoken encoder that gives the recorded probe ids. Any other use load
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from collections.abc import Callable
@@ -18,6 +19,8 @@ from typing import Any
 from halo.model_loading.glibc_heap import restore_glibc_heap
 
 AUDITED_TOKENIZERS_FILE = Path(__file__).with_name("audited_tokenizers.json")
+# Rank files gigatoken loads an audited byte-level BPE from in place of its tokenizer.json, named by the snapshot.
+TOKENIZER_RANKS_DIR = Path(__file__).with_name("tokenizer_ranks")
 AUDITED_LIBRARIES = ("transformers", "tokenizers", "gigatoken")
 # Files of a snapshot that no tokenizer reads: weights, at any size.
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".gguf", ".h5", ".msgpack", ".onnx", ".ckpt")
@@ -36,6 +39,11 @@ class AuditedTokenizer:
     length: int
     probes: list[str]
     probe_ids_sha256: str
+    # A rank file under TOKENIZER_RANKS_DIR and the gigatoken pretokenizer scheme that, with the snapshot's
+    # tokenizer_config.json, load the same encoder as its tokenizer.json, faster; None loads the tokenizer.json.
+    ranks: str | None = None
+    ranks_sha256: str | None = None
+    ranks_scheme: str | None = None
 
     def matches_probe_ids(self, ids: list[list[int]] | None) -> bool:
         """Whether ``ids`` are the recorded tokenizer's ids of ``probes``, one list per probe."""
@@ -149,3 +157,24 @@ def record_audited_tokenizer(tokenizer: Any, model_dir: str | Path, probes: list
     )
     entry = asdict(audited)
     return {entry.pop("snapshot"): entry}
+
+
+def _byte_level_decoder() -> dict[str, int]:
+    """The byte-level BPE alphabet back to bytes: the printable bytes as themselves, the others shifted past 255."""
+    printable = [*range(ord("!"), ord("~") + 1), *range(ord("¡"), ord("¬") + 1), *range(ord("®"), ord("ÿ") + 1)]
+    shifted = [byte for byte in range(256) if byte not in printable]
+    return {chr(b): b for b in printable} | {chr(256 + i): b for i, b in enumerate(shifted)}
+
+
+def byte_level_rank_file(snapshot: str | Path) -> bytes:
+    """The snapshot's byte-level BPE vocabulary as tiktoken rank lines: each token's bytes in base64, then its id."""
+    model = json.loads((Path(snapshot) / "tokenizer.json").read_text())["model"]
+    if model.get("type") != "BPE" or not isinstance(model.get("vocab"), dict):
+        raise ValueError("a rank file needs a BPE tokenizer.json with a vocabulary map")
+    decoder = _byte_level_decoder()
+    lines = []
+    for token, rank in sorted(model["vocab"].items(), key=lambda item: item[1]):
+        if any(char not in decoder for char in token):
+            raise ValueError(f"token {token!r} is not byte-level")
+        lines.append(f"{base64.b64encode(bytes(decoder[char] for char in token)).decode()} {rank}")
+    return ("\n".join(lines) + "\n").encode()

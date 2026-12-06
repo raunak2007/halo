@@ -17,6 +17,9 @@
       "<|im_end|> text between <|endoftext|> text between <|im_start|> text between <|object_ref_start|> text between <|object_ref_end|> text between <|box_start|> text between <|box_end|> text between <|quad_start|>",
       "<|im_start|>user\nbackend probe?<|im_end|>\n<|im_start|>assistant\nbackend probe.<|im_end|>\n"
     ],
+    "ranks": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tiktoken",
+    "ranks_scheme": "qwen2",
+    "ranks_sha256": "b2b1b8dfb5cc5f024bafc373121c6aba3f66f9a5a0269e243470a1de16a33186",
     "tokenizer_class": "Qwen2Tokenizer"
   }
 }

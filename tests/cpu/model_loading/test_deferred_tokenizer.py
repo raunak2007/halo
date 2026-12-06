@@ -1,6 +1,7 @@
 """An audited snapshot's tokenizer is a stand-in that bakes raw text as the loaded tokenizer would, without loading it,
 and loads it for any other use; a snapshot, library or encoder off the audit loads the tokenizer as before."""
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -140,6 +141,47 @@ def test_an_encoder_off_the_audit_loads_the_tokenizer(snapshot, audited, monkeyp
 def test_overrides_and_other_modes_load_the_tokenizer(snapshot, audited, overrides, monkeypatch):
     monkeypatch.setattr(tool, "start_gigatoken_process", lambda *args: None)
     assert type(tool.load_tokenizer(_config(snapshot, **overrides))) is not dt.DeferredTokenizer
+
+
+@pytest.fixture
+def ranked(snapshot, audited, tmp_path, monkeypatch) -> dt.AuditedTokenizer:
+    """The audit with a rank file of the snapshot's vocabulary for gigatoken's qwen2 scheme, in a directory of its own."""
+    ranks_dir = tmp_path / "ranks"
+    ranks_dir.mkdir()
+    ranks = dt.byte_level_rank_file(snapshot)
+    (ranks_dir / "snapshot.tiktoken").write_bytes(ranks)
+    monkeypatch.setattr(tb, "TOKENIZER_RANKS_DIR", ranks_dir)
+    entries = json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text())
+    digest = hashlib.sha256(ranks).hexdigest()
+    entries[audited.snapshot] |= {"ranks": "snapshot.tiktoken", "ranks_sha256": digest, "ranks_scheme": "qwen2"}
+    dt.AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries))
+    return dt.find_audited_tokenizer(snapshot)
+
+
+def test_a_recorded_rank_file_builds_the_encoder_and_bakes_the_same_rows(snapshot, ranked, dataset, monkeypatch):
+    built = []
+    backend = tb._audited_backend
+    monkeypatch.setattr(tb, "_audited_backend", lambda *args: built.append(backend(*args)) or built[-1])
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert type(deferred) is dt.DeferredTokenizer
+    assert built and built[0] is not None, "the rank file was not used"
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    assert rows["input_ids"] == [
+        ids + [loaded.eos_token_id] for ids in loaded([t for t in dataset["text"] if t])["input_ids"]
+    ]
+
+
+def test_a_rank_file_other_than_the_recorded_one_is_not_used(snapshot, ranked, dataset):
+    (tb.TOKENIZER_RANKS_DIR / "snapshot.tiktoken").write_bytes(b"AA== 0\n")
+    assert tb._audited_backend(str(snapshot), ranked) is None
+    deferred = tool.load_tokenizer(_config(snapshot))  # from the tokenizer.json instead
+    assert type(deferred) is dt.DeferredTokenizer
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert rows["input_ids"] == [
+        ids + [loaded.eos_token_id] for ids in loaded([t for t in dataset["text"] if t])["input_ids"]
+    ]
 
 
 def test_the_heap_is_padded_and_restored_where_glibc_allows():

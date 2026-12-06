@@ -5,9 +5,11 @@ batch encoder a raw-text or chat bake runs, which skips the char offsets a fast 
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
@@ -16,6 +18,7 @@ from transformers.tokenization_utils_base import PaddingStrategy, TruncationStra
 from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from halo.env import env_flag
+from halo.model_loading.deferred_tokenizer import TOKENIZER_RANKS_DIR
 from halo.model_loading.gigatoken_process import (
     GigatokenProcess,
     column_digest,
@@ -339,12 +342,23 @@ class _GigatokenBatchEncoder:
         return (_rebuild_gigatoken_encoder, (self._tokenizer, self._split_special_tokens))
 
 
+def _audited_backend(model_dir: str, audited: AuditedTokenizer) -> Any | None:
+    """gigatoken's backend from the audit's rank file, if it records one and the file is the one it records."""
+    if audited.ranks is None or audited.ranks_scheme is None:
+        return None
+    ranks = TOKENIZER_RANKS_DIR / audited.ranks
+    if not ranks.is_file() or hashlib.sha256(ranks.read_bytes()).hexdigest() != audited.ranks_sha256:
+        return None
+    config = str(Path(model_dir) / "tokenizer_config.json")
+    return gigatoken.gigatoken_rs.BPETokenizer.from_tiktoken_model(str(ranks), config, audited.ranks_scheme)
+
+
 def build_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Any | None:
     """gigatoken's encoder of the snapshot in ``model_dir``, if it gives ``audited``'s probe ids; else ``None``."""
     if gigatoken is None:
         return None
     try:
-        native = gigatoken.Tokenizer(model_dir)
+        native = gigatoken.Tokenizer(_audited_backend(model_dir, audited) or model_dir)
         ids = [native.encode(text).tolist() for text in audited.probes]
     except Exception as exc:  # a snapshot gigatoken cannot load leaves the tokenizer to transformers
         logger.info("gigatoken cannot load %s (%s); loading the tokenizer.", model_dir, exc)
