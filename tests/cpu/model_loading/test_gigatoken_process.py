@@ -1,5 +1,7 @@
 """The spawned gigatoken process encodes a text bake exactly as this process would, or declines and leaves it here."""
 
+import subprocess
+
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -53,7 +55,11 @@ def _config() -> PreprocessingConfig:
 
 
 def _exited(process: gp.GigatokenProcess) -> bool:
-    return process.child.poll() is not None
+    try:
+        process.child.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def test_a_process_bake_writes_the_in_process_rows(tokenizer, dataset, monkeypatch):

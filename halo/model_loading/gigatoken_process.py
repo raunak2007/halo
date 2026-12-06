@@ -81,7 +81,7 @@ class GigatokenProcess:
                 stdin=subprocess.DEVNULL,
             )
         process = cls(child, multiprocessing.connection.Connection(ours.detach()), source)
-        atexit.register(process.close)
+        atexit.register(process.reap)
         return process
 
     def _call(self, *request: Any) -> Any:
@@ -133,6 +133,7 @@ class GigatokenProcess:
         return pa.chunked_array(chunks, type=pa.list_(pa.int64()))
 
     def close(self) -> None:
+        """Tell the process to exit, without waiting while it frees what it encoded; ``reap`` collects it."""
         if self._closed:
             return
         self._closed = True
@@ -140,6 +141,10 @@ class GigatokenProcess:
             self._conn.send(("close",))
         with contextlib.suppress(Exception):
             self._conn.close()
+
+    def reap(self) -> None:
+        """Close the process and wait for it to exit, killing it after 10 s."""
+        self.close()
         try:
             self.child.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -245,3 +250,4 @@ def _encode_file(native: Any, path: str, field: str, digest: str, eos_id: int, t
 
 if __name__ == "__main__":
     _serve(multiprocessing.connection.Connection(int(sys.argv[1])), sys.argv[2])
+    os._exit(0)  # the parent has what it needs; skip freeing the encoded rows at interpreter exit
