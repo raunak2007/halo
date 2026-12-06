@@ -306,8 +306,8 @@ def read_string_column_in_windows(
     threads: int,
     window_rows: int = 4096,
 ) -> pa.ChunkedArray:
-    """Column ``column_index`` of ``row_group``, a flat string column, decoded in windows of about ``window_rows``
-    rows on ``threads`` threads and concatenated in order: the column pyarrow's own reader would return, as one chunk
+    """Column ``column_index`` of ``row_group``, a flat string column, decoded in windows of ``window_rows`` rows or
+    more on ``threads`` threads and concatenated in order: the column pyarrow's own reader would return, as one chunk
     where it holds no null."""
     view = memoryview(source).cast("B")  # pyarrow buffers export signed bytes; the parser needs 0-255
     meta = parquet.metadata
@@ -326,13 +326,16 @@ def read_string_column_in_windows(
     ):
         raise ValueError("not a flat string column")
     dictionary, pages = _pages(view, column)
+    # A whole number of rounds of the threads, each window ending at the first page boundary past its share of rows:
+    # windows of one round finish together, and fewer windows each pay less of their footer and reader.
+    count = threads * max(1, column.num_values // (window_rows * threads))
     windows, current, rows = [], [], 0
     for page in pages:
         current.append(page)
         rows += page.rows
-        if rows >= window_rows:
+        if rows * count >= column.num_values * (len(windows) + 1):
             windows.append(current)
-            current, rows = [], 0
+            current = []
     if current:
         windows.append(current)
     name = column.path_in_schema.encode()

@@ -55,6 +55,21 @@ def test_concatenation_keeps_empty_and_sliced_windows(texts):
         assert parquet_windows._concatenate([pa.array(["a", None])], pool) is None
 
 
+@pytest.mark.parametrize(("threads", "window_rows", "windows"), [(4, 500, 24), (4, 1500, 8), (3, 20000, 3)])
+def test_windows_come_in_whole_rounds_of_the_threads(tmp_path, monkeypatch, threads, window_rows, windows):
+    path = tmp_path / "t.parquet"
+    table = pa.table({"text": pa.array(_texts(12000, False), pa.string())})
+    pq.write_table(table, path, use_dictionary=False, data_page_size=1024, write_batch_size=50, row_group_size=12000)
+    parquet = pq.ParquetFile(path)
+    decoded = []
+    original = parquet_windows._decode_window
+    monkeypatch.setattr(parquet_windows, "_decode_window", lambda *a: decoded.append(1) or original(*a))
+    source = pa.memory_map(str(path)).read_buffer()
+    got = read_string_column_in_windows(source, parquet, 0, 0, threads=threads, window_rows=window_rows)
+    assert len(decoded) == windows
+    assert got.equals(parquet.read_row_group(0).column("text"))
+
+
 def test_a_non_string_or_nested_column_is_declined(tmp_path):
     path = tmp_path / "t.parquet"
     pq.write_table(pa.table({"n": [1, 2], "l": [["a"], ["b", "c"]]}), path)
