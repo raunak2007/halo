@@ -30,6 +30,7 @@ from halo.data.vlm_render import apply_image_pixel_bounds
 from halo.env import env_flag
 from halo.hardware import available_cpu_count
 from halo.model_loading.gigatoken_process import start_gigatoken_process
+from halo.model_loading.tokenizer_backend import send_gigatoken_probes
 from halo.model_loading.tokenizer_setup import adopt_tokenizer_chat_template, resolve_tokenizer, set_run_chat_template
 from halo.runtime.ranks import is_multi_rank_run
 
@@ -96,6 +97,7 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
         start_gigatoken_process(config.model_name_or_path, config.text_field)
     tokenizer = AutoTokenizer.from_pretrained(config.model_name_or_path, trust_remote_code=config.trust_remote_code)
     apply_tokenizer_overrides(tokenizer, config)
+    send_gigatoken_probes(tokenizer)
 
     logger.info(f"Tokenizer vocab size: {len(tokenizer)}")
     logger.info(f"Pad token: {tokenizer.pad_token}")

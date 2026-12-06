@@ -83,6 +83,7 @@ class GigatokenProcess:
         self.child, self._conn, self.source, self.text_field = child, conn, source, text_field
         self._closed = False
         self._prefetching = False
+        self._sent_probes: list[str] | None = None
 
     @classmethod
     def start(cls, source: str, text_field: str = "text") -> GigatokenProcess | None:
@@ -102,12 +103,16 @@ class GigatokenProcess:
         atexit.register(process.reap)
         return process
 
-    def _call(self, *request: Any) -> Any:
-        """Send ``request`` and return the process's answer; ``None`` if the process failed or is gone."""
+    def _call(self, *request: Any, sent: bool = False) -> Any:
+        """Send ``request`` (unless ``sent``: already on its way) and return the process's answer; ``None`` if the
+        process failed or is gone."""
         if self._closed:
             return None
+        if not sent and self._sent_probes is not None:
+            self.encode(self._sent_probes)  # answers come in order: collect the early probes' first
         try:
-            self._conn.send(request)
+            if not sent:
+                self._conn.send(request)
             status, payload = self._conn.recv()
         except (EOFError, OSError) as exc:
             logger.info("gigatoken process %d is gone (%s).", self.child.pid, exc)
@@ -129,8 +134,25 @@ class GigatokenProcess:
         except (EOFError, OSError):
             self.close()
 
+    def send_probes(self, texts: list[str]) -> None:
+        """Ask for ``texts``'s ids now, so the process answers them as soon as it is built, before any prefetched
+        encode runs beside them; ``encode`` of the same texts then collects the answer."""
+        if self._closed or self._sent_probes is not None or self._prefetching:
+            return
+        try:
+            self._conn.send(("encode", texts))
+        except (EOFError, OSError):
+            self.close()
+            return
+        self._sent_probes = texts
+
     def encode(self, texts: list[str]) -> list[list[int]] | None:
         """Each of ``texts``'s ids through the process's encoder, one ``encode`` per text, as the probes run it."""
+        if self._sent_probes is not None:
+            sent, self._sent_probes = self._sent_probes, None
+            answer = self._call("encode", sent, sent=True)
+            if sent == texts or answer is None:
+                return answer
         return self._call("encode", texts)
 
     def encode_file_column_with_eos(
@@ -191,6 +213,11 @@ def prefetch_text_bake(path: str) -> None:
     """Offer the Arrow file at ``path``, just loaded, to every process still waiting for its bake."""
     for process in started_processes.values():
         process.prefetch(path)
+
+
+def find_gigatoken_process(source: str) -> GigatokenProcess | None:
+    """The process started for ``source`` and still waiting for its bake, left in place; ``None`` if there is none."""
+    return started_processes.get(source)
 
 
 def take_gigatoken_process(source: str) -> GigatokenProcess | None:

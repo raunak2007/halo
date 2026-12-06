@@ -111,10 +111,17 @@ def test_a_bake_whose_file_was_prefetched_writes_the_in_process_rows(tokenizer, 
     here = tokenize_dataset(dataset, tokenizer, _config())
     gp.start_gigatoken_process(tokenizer.name_or_path, "text")
     process = gp.started_processes[tokenizer.name_or_path]
+    tb.send_gigatoken_probes(tokenizer)  # as load_tokenizer sends them, before the load offers the file
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "fresh"))  # a new cache file, offered as it is loaded
     reloaded = load_local_parquet(str(tmp_path / "texts.parquet"))["train"]
     assert process._prefetching
+    calls = []
+    original = gp.GigatokenProcess.encode_file_column_with_eos
+    monkeypatch.setattr(
+        gp.GigatokenProcess, "encode_file_column_with_eos", lambda *a, **k: calls.append(1) or original(*a, **k)
+    )
     there = tokenize_dataset(reloaded, tokenizer, _config())
+    assert calls, "the bake did not go through the process"
     assert there["input_ids"] == here["input_ids"]
     assert _exited(process)
 
@@ -142,6 +149,19 @@ def test_the_process_runs_below_the_parents_priority(tokenizer):
         assert process.encode(["warm"]) is not None  # past start-up, where the process lowers its priority
         parent = os.getpriority(os.PRIO_PROCESS, 0)
         assert os.getpriority(os.PRIO_PROCESS, process.child.pid) == min(parent + gp._PROCESS_NICENESS, 19)
+    finally:
+        process.close()
+    assert _exited(process)
+
+
+@pytest.mark.parametrize("asked", [TEXTS[:3], TEXTS[3:]])
+def test_early_probes_are_collected_by_the_next_encode(tokenizer, asked):
+    process = gp.GigatokenProcess.start(tokenizer.name_or_path)
+    try:
+        process.send_probes(TEXTS[:3])
+        want = tokenizer(asked, add_special_tokens=False)["input_ids"]
+        assert process.encode(asked) == want  # the sent texts' answer, or the new texts asked after it
+        assert process.encode(TEXTS) == tokenizer(TEXTS, add_special_tokens=False)["input_ids"]
     finally:
         process.close()
     assert _exited(process)

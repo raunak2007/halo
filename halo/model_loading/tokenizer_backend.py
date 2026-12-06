@@ -19,6 +19,7 @@ from halo.env import env_flag
 from halo.model_loading.gigatoken_process import (
     GigatokenProcess,
     column_digest,
+    find_gigatoken_process,
     kept_strings,
     take_gigatoken_process,
 )
@@ -341,6 +342,13 @@ def _rebuild_gigatoken_encoder(tokenizer: PreTrainedTokenizer, split_special_tok
     encoder = _GigatokenBatchEncoder(tokenizer)
     encoder._split_special_tokens = split_special_tokens
     return encoder
+
+
+def send_gigatoken_probes(tokenizer: PreTrainedTokenizer) -> None:
+    """Send the equivalence probes to the gigatoken process started for ``tokenizer``, if any, as soon as the
+    tokenizer is loaded: the process answers them before it may prefetch a bake, which they must not run beside."""
+    if (process := find_gigatoken_process(tokenizer.name_or_path)) is not None:
+        process.send_probes(_equivalence_probes(tokenizer))
 
 
 def _native_batch_encoder(
