@@ -1,21 +1,21 @@
 /usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
   _cpu_device_warning()
-2026-12-06 22:25:09,684 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
-2026-12-06 22:25:09,809 INFO Tokenizer vocab size: 151669
-2026-12-06 22:25:09,809 INFO Pad token: <|endoftext|>
-2026-12-06 22:25:09,809 INFO EOS token: <|im_end|>
-2026-12-06 22:25:09,809 INFO Loading dataset from /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
-2026-12-06 22:25:09,809 INFO Loading dataset from local file: /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
-2026-12-06 22:25:10,042 INFO   train: 100000 examples
-2026-12-06 22:25:10,043 INFO     columns: ['id', 'text']
-2026-12-06 22:25:10,043 INFO Tokenizing train split (100000 examples)...
-2026-12-06 22:25:10,269 INFO Filtered out 0/100000 examples (0.0%) rejected during tokenization of 'train' (rows over max_length=4096)
-2026-12-06 22:25:11,479 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
-2026-12-06 22:25:11,603 INFO Tokenizer vocab size: 151669
-2026-12-06 22:25:11,603 INFO Pad token: <|endoftext|>
-2026-12-06 22:25:11,603 INFO EOS token: <|im_end|>
-[INFO|configuration_utils.py:1035] 2026-12-06 22:25:11,605 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-06 22:25:11,610 >> Model config Qwen3Config {
+2026-12-07 06:37:08,520 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
+2026-12-07 06:37:08,545 INFO Tokenizer vocab size: 151669
+2026-12-07 06:37:08,545 INFO Pad token: <|endoftext|>
+2026-12-07 06:37:08,545 INFO EOS token: <|im_end|>
+2026-12-07 06:37:08,545 INFO Loading dataset from /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
+2026-12-07 06:37:08,545 INFO Loading dataset from local file: /tmp/reference/results/qwen3-4b-tokenization-cpu16/sample/head-1/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
+2026-12-07 06:37:08,756 INFO   train: 100000 examples
+2026-12-07 06:37:08,756 INFO     columns: ['id', 'text']
+2026-12-07 06:37:08,756 INFO Tokenizing train split (100000 examples)...
+2026-12-07 06:37:09,077 INFO Filtered out 0/100000 examples (0.0%) rejected during tokenization of 'train' (rows over max_length=4096)
+2026-12-07 06:37:10,559 INFO Loading tokenizer from /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554
+2026-12-07 06:37:10,587 INFO Tokenizer vocab size: 151669
+2026-12-07 06:37:10,587 INFO Pad token: <|endoftext|>
+2026-12-07 06:37:10,587 INFO EOS token: <|im_end|>
+[INFO|configuration_utils.py:1035] 2026-12-07 06:37:10,588 >> loading configuration file /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
+[INFO|configuration_utils.py:1109] 2026-12-07 06:37:10,594 >> Model config Qwen3Config {
   "architectures": [
     "Qwen3ForCausalLM"
   ],
@@ -87,4 +87,4 @@
   "vocab_size": 151936
 }
 
-[preparation] RESULT {"tokens_per_second": 177569201.95556748, "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62", "workers": 16}
+[preparation] RESULT {"tokens_per_second": 186779655.4317048, "content_sha256": "4ab6a53af7e4cafcda68bfcaedd3f137754a63b97b042a956854d660b521cc62", "workers": 16}
