@@ -14,6 +14,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from halo.model_loading.patched_gigatoken import native_extension
+
 # Thrift compact protocol field types.
 _I32, _I64, _BINARY, _LIST, _STRUCT = 5, 6, 8, 9, 12
 # parquet.thrift enums.
@@ -42,6 +44,11 @@ class _Page:
     end: int  # one past the page's last byte
     rows: int
     encoding: int
+    kind: int = _PAGE_DATA  # the page type
+    payload: int = 0  # the page's first byte past its header
+    uncompressed: int = 0  # the page's size once decompressed
+    values: int = 0  # the dictionary page's entries; a data page's rows
+    level_encoding: int = 3  # a v1 data page's definition-level encoding (RLE)
 
 
 def _varint(view: memoryview, at: int) -> tuple[int, int]:
@@ -135,17 +142,41 @@ def _pages(view: memoryview, column: pq.ColumnChunkMetaData) -> tuple[_Page | No
         if kind == _PAGE_DICTIONARY:
             if dictionary is not None or pages:
                 raise ValueError("dictionary page after data pages")
-            dictionary = _Page(at, payload + compressed, 0, 0)
+            entries = header.get(7)
+            dictionary = _Page(
+                at,
+                payload + compressed,
+                0,
+                entries.get(2, 0) if isinstance(entries, dict) else -1,
+                kind,
+                payload,
+                header.get(2, -1),
+                entries.get(1, -1) if isinstance(entries, dict) else -1,
+            )
         elif kind == _PAGE_DATA:
             body = header.get(5)
             if not isinstance(body, dict) or not isinstance(body.get(1), int) or body[1] <= 0:
                 raise ValueError("data page without a value count")
-            pages.append(_Page(at, payload + compressed, body[1], body.get(2, 0)))
+            pages.append(
+                _Page(
+                    at,
+                    payload + compressed,
+                    body[1],
+                    body.get(2, 0),
+                    kind,
+                    payload,
+                    header.get(2, -1),
+                    body[1],
+                    body.get(3, -1),
+                )
+            )
         elif kind == _PAGE_DATA_V2:
             body = header.get(8)
             if not isinstance(body, dict) or body.get(3) != body.get(1) or not body.get(3):
                 raise ValueError("data page v2 whose values are not whole rows")
-            pages.append(_Page(at, payload + compressed, body[3], body.get(4, 0)))
+            pages.append(
+                _Page(at, payload + compressed, body[3], body.get(4, 0), kind, payload, header.get(2, -1), body[3])
+            )
         else:
             raise ValueError(f"page type {kind} in a column chunk")
         at = payload + compressed
@@ -269,6 +300,41 @@ def _decode_window(
     return array
 
 
+def _native_decode(
+    source: pa.Buffer, column: pq.ColumnChunkMetaData, dictionary: _Page | None, pages: list[_Page], optional: bool
+) -> pa.Array | None:
+    """The chunk decoded in one pass by Halo's gigatoken extension (``_decode_string_pages``: pages decompressed and
+    their values copied into one buffer on its threads), where it loads and the chunk's pages are v1 pages of PLAIN
+    values or of indices into a PLAIN dictionary, snappy-compressed or not; ``None`` otherwise, or where it declines
+    (a null, invalid UTF-8, offsets past int32)."""
+    codec = {"UNCOMPRESSED": 0, "SNAPPY": 1}.get(column.compression)
+    decode = getattr(native_extension(), "_decode_string_pages", None)
+    if codec is None or decode is None:
+        return None
+    specs = []
+    if dictionary is not None:
+        if dictionary.encoding not in (0, 2) or dictionary.uncompressed < 0 or dictionary.values < 0:  # PLAIN values
+            return None
+        specs.append(
+            (0, dictionary.payload, dictionary.end - dictionary.payload, dictionary.uncompressed, dictionary.values)
+        )
+    for page in pages:
+        if page.kind != _PAGE_DATA or page.uncompressed < 0 or (optional and page.level_encoding != 3):
+            return None
+        if page.encoding == 0:
+            kind = 1
+        elif page.encoding in _DICTIONARY_ENCODINGS and dictionary is not None:
+            kind = 2
+        else:
+            return None
+        specs.append((kind, page.payload, page.end - page.payload, page.uncompressed, page.rows))
+    built = decode(np.frombuffer(source, np.uint8), np.array(specs, np.int64).ravel(), codec, optional)
+    if built is None:
+        return None
+    offsets, values = built
+    return pa.StringArray.from_buffers(len(offsets) - 1, pa.py_buffer(offsets), pa.py_buffer(values))
+
+
 def _concatenate(arrays: list[pa.Array], pool: ThreadPoolExecutor) -> pa.Array | None:
     """``arrays``, null-free string arrays, as one array whose values are copied on ``pool``'s threads; ``None`` where
     the column holds a null or overflows 32-bit offsets, which pyarrow's single-threaded concatenation then handles."""
@@ -326,6 +392,8 @@ def read_string_column_in_windows(
     ):
         raise ValueError("not a flat string column")
     dictionary, pages = _pages(view, column)
+    if (array := _native_decode(source, column, dictionary, pages, leaf.max_definition_level == 1)) is not None:
+        return pa.chunked_array([array])
     # A whole number of rounds of the threads, each window ending at the first page boundary past its share of rows:
     # windows of one round finish together, and fewer windows each pay less of their footer and reader.
     count = threads * max(1, column.num_values // (window_rows * threads))

@@ -7,6 +7,7 @@ installed gigatoken, and is used only on Linux x86-64 with the gigatoken release
 from __future__ import annotations
 
 import functools
+import importlib.metadata
 import importlib.util
 import logging
 import platform
@@ -49,9 +50,28 @@ def get_running_native_builds() -> int:
     return _running_builds
 
 
-@functools.cache
+_load_lock = threading.Lock()
+
+
 def load_patched_gigatoken(installed_version: str) -> ModuleType | None:
-    """The patched extension, if it applies to gigatoken ``installed_version`` on this machine and loads; else None."""
+    """The patched extension, if it applies to gigatoken ``installed_version`` on this machine and loads; else None.
+    Loaded once, under a lock: a PyO3 module initializes only once per process, so a second load racing the first
+    would fail and could leave None cached."""
+    with _load_lock:
+        return _load_patched_gigatoken(installed_version)
+
+
+def native_extension() -> ModuleType | None:
+    """The patched extension for the installed gigatoken, if one is installed and the extension applies to it."""
+    try:
+        installed = importlib.metadata.version("gigatoken")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    return load_patched_gigatoken(installed)
+
+
+@functools.cache
+def _load_patched_gigatoken(installed_version: str) -> ModuleType | None:
     if (
         installed_version != PATCHED_FROM_VERSION
         or sys.platform != "linux"
@@ -69,3 +89,6 @@ def load_patched_gigatoken(installed_version: str) -> ModuleType | None:
         logger.info("The patched gigatoken extension does not load (%s); building on this thread.", exc)
         return None
     return module
+
+
+load_patched_gigatoken.cache_clear = _load_patched_gigatoken.cache_clear  # type: ignore[attr-defined]
