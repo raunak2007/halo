@@ -371,14 +371,28 @@ class _GigatokenBatchEncoder:
 
 def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: ModuleType) -> Any | None:
     """``extension``'s gigatoken backend from the audit's rank file, if it records one and the file is the one it
-    records."""
+    records; with the audit's merge pairs when the extension reads them and the file is the one recorded."""
     if audited.ranks is None or audited.ranks_scheme is None:
         return None
     ranks = TOKENIZER_RANKS_DIR / audited.ranks
     if not ranks.is_file() or hashlib.sha256(ranks.read_bytes()).hexdigest() != audited.ranks_sha256:
         return None
     config = str(Path(model_dir) / "tokenizer_config.json")
+    if (pairs := _audited_merge_pairs(audited, extension)) is not None:
+        return extension.BPETokenizer.from_tiktoken_model_with_pairs(
+            str(ranks), str(pairs), config, audited.ranks_scheme
+        )
     return extension.BPETokenizer.from_tiktoken_model(str(ranks), config, audited.ranks_scheme)
+
+
+def _audited_merge_pairs(audited: AuditedTokenizer, extension: ModuleType) -> Path | None:
+    """The audit's merge-pair file, if it records one, ``extension`` reads it and the file is the one recorded."""
+    if audited.merge_pairs is None or not hasattr(extension.BPETokenizer, "from_tiktoken_model_with_pairs"):
+        return None
+    pairs = TOKENIZER_RANKS_DIR / audited.merge_pairs
+    if not pairs.is_file() or hashlib.sha256(pairs.read_bytes()).hexdigest() != audited.merge_pairs_sha256:
+        return None
+    return pairs
 
 
 def build_audited_gigatoken(

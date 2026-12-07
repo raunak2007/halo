@@ -1,6 +1,7 @@
 """An audited snapshot's tokenizer is a stand-in that bakes raw text as the loaded tokenizer would, without loading it,
 and loads it for any other use; a snapshot, library or encoder off the audit loads the tokenizer as before."""
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -328,6 +329,82 @@ def test_the_rust_eos_pass_gives_the_installed_gigatokens_ids_on_a_sliced_column
     rows = tb._encode_offsets_with_eos(patched, strings, offsets, 151645, threads=3)
     assert rows is not None and rows.num_chunks == 3
     assert rows.to_pylist() == [installed.encode(text).tolist() + [151645] for text in texts]
+
+
+def _rank_count(ranks: Path) -> int:
+    return sum(1 for line in ranks.read_bytes().splitlines() if line.strip())
+
+
+@pytest.fixture
+def paired(snapshot, ranked) -> dt.AuditedTokenizer:
+    """The ranked audit with the merge pairs the patched extension writes from its rank file."""
+    ranks = tb.TOKENIZER_RANKS_DIR / ranked.ranks
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    built = extension.BPETokenizer.from_tiktoken_model(str(ranks), str(snapshot / "tokenizer_config.json"), "qwen2")
+    pairs = built._merge_pairs()[: _rank_count(ranks) * 8]
+    (tb.TOKENIZER_RANKS_DIR / "snapshot.pairs").write_bytes(pairs)
+    entries = json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text())
+    entries[ranked.snapshot] |= {
+        "merge_pairs": "snapshot.pairs",
+        "merge_pairs_sha256": hashlib.sha256(pairs).hexdigest(),
+    }
+    dt.AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries))
+    return dt.find_audited_tokenizer(snapshot)
+
+
+@needs_patched_extension
+def test_merge_pairs_build_the_rank_files_encoder_with_the_gil_released(snapshot, ranked, paired):
+    ranks = str(tb.TOKENIZER_RANKS_DIR / ranked.ranks)
+    config = str(snapshot / "tokenizer_config.json")
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    rebuilt = extension.BPETokenizer.from_tiktoken_model(ranks, config, "qwen2")
+    read = tb._audited_backend(str(snapshot), paired, extension)
+    assert read is not None and read._merge_pairs() == rebuilt._merge_pairs()
+    texts = [text for text in TEXTS if text] + paired.probes
+    assert [read.encode(t).tolist() for t in texts] == [rebuilt.encode(t).tolist() for t in texts]
+    assert paired.matches_probe_ids([read.encode(p).tolist() for p in paired.probes])
+    pairs = str(tb.TOKENIZER_RANKS_DIR / paired.merge_pairs)
+    assert (
+        _steps_inside(lambda: extension.BPETokenizer.from_tiktoken_model_with_pairs(ranks, pairs, config, "qwen2")) > 0
+    )
+
+
+@needs_patched_extension
+def test_merge_pairs_are_read_only_when_they_are_the_recorded_file_and_the_extension_reads_them(paired):
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    assert tb._audited_merge_pairs(paired, extension) == tb.TOKENIZER_RANKS_DIR / paired.merge_pairs
+    assert tb._audited_merge_pairs(paired, tb.gigatoken.gigatoken_rs) is None
+    edited = dataclasses.replace(paired, merge_pairs_sha256="0" * 64)
+    assert tb._audited_merge_pairs(edited, extension) is None
+
+
+@needs_patched_extension
+def test_merge_pairs_that_do_not_join_to_their_tokens_are_refused(snapshot, ranked, paired):
+    pairs = tb.TOKENIZER_RANKS_DIR / paired.merge_pairs
+    raw = bytearray(pairs.read_bytes())
+    last = len(raw) // 8 - 1  # the last rank, a long token: ids 0 and 0 do not join to it
+    raw[last * 8 : last * 8 + 8] = bytes(8)
+    pairs.write_bytes(bytes(raw))
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    ranks = str(tb.TOKENIZER_RANKS_DIR / ranked.ranks)
+    with pytest.raises(Exception, match="merge pair"):
+        extension.BPETokenizer.from_tiktoken_model_with_pairs(
+            ranks, str(pairs), str(snapshot / "tokenizer_config.json"), "qwen2"
+        )
+
+
+@needs_patched_extension
+def test_the_shipped_merge_pairs_are_the_shipped_rank_files(snapshot):
+    (audited,) = (
+        dt.AuditedTokenizer(snapshot=key, **entry)
+        for key, entry in json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text()).items()
+    )
+    ranks = dt.TOKENIZER_RANKS_DIR / audited.ranks
+    pairs = (dt.TOKENIZER_RANKS_DIR / audited.merge_pairs).read_bytes()
+    assert hashlib.sha256(pairs).hexdigest() == audited.merge_pairs_sha256
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    built = extension.BPETokenizer.from_tiktoken_model(str(ranks), str(snapshot / "tokenizer_config.json"), "qwen2")
+    assert built._merge_pairs()[: _rank_count(ranks) * 8] == pairs
 
 
 if __name__ == "__main__":

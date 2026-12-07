@@ -6,6 +6,8 @@ stock fast tokenizer, and gigatoken must give its ids on Halo's equivalence prob
 files given. The entry records the facts a raw-text bake reads and the tokenizer's ids of the probes. With
 ``--ranks-scheme``, a byte-level BPE's vocabulary is also written as a tiktoken rank file that gigatoken loads, with
 that pretokenizer scheme, in about half the time of its tokenizer.json; it is recorded only if it gives the same ids.
+Where Halo's gigatoken extension loads, each rank's merge pair is written beside it, which that extension reads in
+place of rebuilding the merge table; it is recorded only if its encoder gives the rank file's ids on every text.
 
 Usage:
     python scripts/before_training/audit_tokenizer.py <snapshot dir> --texts <file.parquet> [...] [--column text]
@@ -15,6 +17,8 @@ Usage:
 import argparse
 import hashlib
 import json
+import tempfile
+from importlib.metadata import version
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -26,6 +30,7 @@ from halo.model_loading.deferred_tokenizer import (
     byte_level_rank_file,
     record_audited_tokenizer,
 )
+from halo.model_loading.patched_gigatoken import load_patched_gigatoken
 from halo.model_loading.tokenizer_backend import _equivalence_probes, _fast_encode_blocker, gigatoken
 
 
@@ -72,9 +77,34 @@ def main() -> None:
         staged.rename(TOKENIZER_RANKS_DIR / name)
         digest = hashlib.sha256(ranks).hexdigest()
         entry[snapshot_digest] |= {"ranks": name, "ranks_sha256": digest, "ranks_scheme": args.ranks_scheme}
+        if (pairs := _merge_pairs(TOKENIZER_RANKS_DIR / name, config, args.ranks_scheme, ranked, texts)) is not None:
+            pairs_name = f"{snapshot_digest}.pairs"
+            (TOKENIZER_RANKS_DIR / pairs_name).write_bytes(pairs)
+            entry[snapshot_digest] |= {
+                "merge_pairs": pairs_name,
+                "merge_pairs_sha256": hashlib.sha256(pairs).hexdigest(),
+            }
     entries.update(entry)
     AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
     print(f"audited {args.snapshot} on {len(texts)} texts: {next(iter(entry))}")
+
+
+def _merge_pairs(ranks: Path, config: str, scheme: str, ranked, texts: list[str]) -> bytes | None:
+    """Each rank's merge pair as Halo's gigatoken extension writes them, if it loads here, checked to build an encoder
+    that gives ``ranked``'s ids on every text; None without the extension."""
+    extension = load_patched_gigatoken(version("gigatoken"))
+    if extension is None or not hasattr(extension.BPETokenizer, "from_tiktoken_model_with_pairs"):
+        return None
+    count = sum(1 for line in ranks.read_bytes().splitlines() if line.strip())
+    pairs = extension.BPETokenizer.from_tiktoken_model(str(ranks), config, scheme)._merge_pairs()[: count * 8]
+    with tempfile.NamedTemporaryFile(suffix=".pairs") as staged:
+        staged.write(pairs)
+        staged.flush()
+        paired = extension.BPETokenizer.from_tiktoken_model_with_pairs(str(ranks), staged.name, config, scheme)
+    for text in texts:
+        if paired.encode(text).tolist() != ranked.encode(text).tolist():
+            raise SystemExit(f"the merge pairs diverge from the rank file on {text[:80]!r}")
+    return pairs
 
 
 if __name__ == "__main__":

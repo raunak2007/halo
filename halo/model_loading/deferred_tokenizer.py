@@ -44,6 +44,10 @@ class AuditedTokenizer:
     ranks: str | None = None
     ranks_sha256: str | None = None
     ranks_scheme: str | None = None
+    # Each rank's merge pair, under TOKENIZER_RANKS_DIR: Halo's gigatoken extension reads the merge table from it in
+    # place of rebuilding it from the ranks; None, or an extension without it, rebuilds it.
+    merge_pairs: str | None = None
+    merge_pairs_sha256: str | None = None
 
     def matches_probe_ids(self, ids: list[list[int]] | None) -> bool:
         """Whether ``ids`` are the recorded tokenizer's ids of ``probes``, one list per probe."""

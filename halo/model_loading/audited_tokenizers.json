@@ -8,6 +8,8 @@
       "tokenizers": "0.23.1",
       "transformers": "5.24.1"
     },
+    "merge_pairs": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.pairs",
+    "merge_pairs_sha256": "a81974dd273a6e631d9300b2d242d179841c1e0c543735d4eec6cae6165506e9",
     "pad_token": "<|endoftext|>",
     "probe_ids_sha256": "45f770709d6e6a11c4e7a975ebc25f27121385dc38ee7e904508c903d93c5084",
     "probes": [
