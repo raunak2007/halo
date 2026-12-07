@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
 --- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-07 17:21:47
++++ ./Cargo.lock	2026-12-07 18:04:19
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -11,7 +11,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
 --- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-07 17:21:47
++++ ./Cargo.toml	2026-12-07 18:04:19
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -22,7 +22,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
 --- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-07 17:21:47
++++ ./pyproject.toml	2026-12-07 18:04:19
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -43,7 +43,7 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
 --- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-07 17:21:47
++++ ./src/bpe/pretoken_cache.rs	2026-12-07 18:04:19
 @@ -344,6 +344,26 @@
          self.len
      }
@@ -73,8 +73,55 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 --- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-07 17:21:47
-@@ -617,6 +617,62 @@
++++ ./src/bpe/tiktoken.rs	2026-12-07 18:04:19
+@@ -388,17 +388,20 @@
+             .filter(|bytes| (1..=15).contains(&bytes.len()))
+             .count();
+         let mut cache = ShortPretokenCache::with_at_least(n_short, min_slots);
+-        let mut buf = [TokenId(0); SHORT_MERGE_MAX];
+-        for bytes in vocab {
+-            if !(1..=15).contains(&bytes.len()) {
+-                continue;
+-            }
+-            let key = pack_pretoken_key(bytes).expect("length checked <= 15");
+-            let h = pretoken_key_hash(key);
+-            // Duplicate byte strings seed the same value (see the doc
+-            // above), so insertion order is irrelevant and the
+-            // insert-if-absent check only skips redundant merges.
+-            if cache.get_or_slot(key, h).is_err() {
++        // Halo patch: each short entry's merge, a pure function of the
++        // read-only tables, is computed on rayon's threads; the values are
++        // then inserted in vocab order exactly as the serial loop inserted
++        // them, so the table and its arena come out the same.
++        use rayon::prelude::*;
++        let seeds: Vec<Option<(u128, [TokenId; SHORT_MERGE_MAX], usize)>> = vocab
++            .par_iter()
++            .with_min_len(1024)
++            .map(|bytes| {
++                if !(1..=15).contains(&bytes.len()) {
++                    return None;
++                }
++                let key = pack_pretoken_key(bytes).expect("length checked <= 15");
++                let mut buf = [TokenId(0); SHORT_MERGE_MAX];
+                 let n = Self::seed_symbols_any(
+                     byte_remapping,
+                     pair_ranks,
+@@ -409,6 +412,14 @@
+                     bytes,
+                     &mut buf,
+                 );
++                Some((key, buf, n))
++            })
++            .collect();
++        for (key, buf, n) in seeds.into_iter().flatten() {
++            let h = pretoken_key_hash(key);
++            // Duplicate byte strings seed the same value (see the doc
++            // above), so the insert-if-absent check only skips them.
++            if cache.get_or_slot(key, h).is_err() {
+                 let (val, ext) = Self::pack_val(&buf[..n], token_arena);
+                 cache.insert(key, h, val, ext);
+             }
+@@ -617,6 +628,62 @@
          Ok(Self::from_tables(merges, None, vocab, byte_remapping))
      }
  
@@ -137,7 +184,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
      /// Create a new tokenizer sharing the same model data but with a
      /// freshly seeded cache (no encoded pretokens beyond the vocab seed).
      /// Useful for per-thread encoding in parallel.
-@@ -651,18 +707,31 @@
+@@ -651,18 +718,31 @@
              .next_power_of_two();
          let arena_cap = (expected_bytes / 256).min(1 << 24);
          let long_cap = (expected_bytes / 8192).min(1 << 20);
@@ -183,7 +230,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-07 17:21:47
++++ ./src/lib.rs	2026-12-07 18:04:19
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -392,7 +439,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
 --- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 17:21:47
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 18:04:19
 @@ -63,8 +63,42 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -440,7 +487,7 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      let config: TokenizerConfigJson = sonic_rs::from_slice(
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-07 17:21:47
++++ ./src/parquet_pages.rs	2026-12-07 18:04:19
 @@ -0,0 +1,228 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array. The pages are located by the caller (Halo's
