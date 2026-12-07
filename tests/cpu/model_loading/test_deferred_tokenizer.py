@@ -21,8 +21,7 @@ from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.tokenization import tokenize_dataset
 from halo.data.sources.loading import load_local_parquet
 from halo.model_loading import deferred_tokenizer as dt
-from halo.model_loading import early_text_encode
-from halo.model_loading import glibc_heap
+from halo.model_loading import early_text_encode, glibc_heap
 from halo.model_loading import patched_gigatoken as pg
 from halo.model_loading import tokenizer_backend as tb
 from tests.common.models import QWEN3_0_6B
