@@ -275,10 +275,12 @@ def _audited_text_bake(
         or config.reasoning_effort_field
     ):
         return None
+    if (native := tokenizer.native_encoder()) is None:
+        return None
     audited = tokenizer.audited
     extras = {"tokenizer": audited.snapshot, "text_field": config.text_field}
     cache_name = map_cache_file_name("map", _deferred_text_bake, dataset, desc, map_kwargs, extras)
-    encoder = audited_gigatoken_encoder(tokenizer, tokenizer.native)
+    encoder = audited_gigatoken_encoder(tokenizer, native)
     tokenized = native_text_bake(
         dataset, config.text_field, encoder, audited.eos_token_id, cache_name.removesuffix(".arrow")[-64:]
     )

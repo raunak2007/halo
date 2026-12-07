@@ -32,7 +32,7 @@ from halo.hardware import available_cpu_count
 from halo.model_loading.deferred_tokenizer import DeferredTokenizer, find_audited_tokenizer
 from halo.model_loading.gigatoken_process import start_gigatoken_process
 from halo.model_loading.glibc_heap import pad_glibc_heap, restore_glibc_heap
-from halo.model_loading.tokenizer_backend import build_audited_gigatoken, send_gigatoken_probes
+from halo.model_loading.tokenizer_backend import send_gigatoken_probes, start_audited_gigatoken
 from halo.model_loading.tokenizer_setup import adopt_tokenizer_chat_template, resolve_tokenizer, set_run_chat_template
 from halo.runtime.ranks import is_multi_rank_run
 
@@ -108,15 +108,16 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
 
 
 def _defer_audited_tokenizer(config: PreprocessingConfig) -> DeferredTokenizer | None:
-    """A stand-in for an audited snapshot's tokenizer with no override, holding gigatoken's encoder built here with
-    glibc's heap padded until the bake; ``None`` if the snapshot is not audited or gigatoken diverges from the audit."""
+    """A stand-in for an audited snapshot's tokenizer with no override, holding gigatoken's encoder, built with glibc's
+    heap padded until the bake (on a thread where it can be); ``None`` if the snapshot is not audited or gigatoken,
+    built here, diverges from the audit."""
     if config.trust_remote_code or config.pad_token or config.chat_template:
         return None
     if (audited := find_audited_tokenizer(config.model_name_or_path)) is None:
         return None
     padded = pad_glibc_heap()
-    native = build_audited_gigatoken(config.model_name_or_path, audited)
-    if native is None:
+    native = start_audited_gigatoken(config.model_name_or_path, audited)
+    if native.done() and native.result() is None:
         if padded:
             restore_glibc_heap()
         return None

@@ -8,8 +8,9 @@ import functools
 import hashlib
 import logging
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
@@ -26,6 +27,7 @@ from halo.model_loading.gigatoken_process import (
     kept_strings,
     take_gigatoken_process,
 )
+from halo.model_loading.patched_gigatoken import load_patched_gigatoken
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
@@ -342,23 +344,34 @@ class _GigatokenBatchEncoder:
         return (_rebuild_gigatoken_encoder, (self._tokenizer, self._split_special_tokens))
 
 
-def _audited_backend(model_dir: str, audited: AuditedTokenizer) -> Any | None:
-    """gigatoken's backend from the audit's rank file, if it records one and the file is the one it records."""
+def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: ModuleType) -> Any | None:
+    """``extension``'s gigatoken backend from the audit's rank file, if it records one and the file is the one it
+    records."""
     if audited.ranks is None or audited.ranks_scheme is None:
         return None
     ranks = TOKENIZER_RANKS_DIR / audited.ranks
     if not ranks.is_file() or hashlib.sha256(ranks.read_bytes()).hexdigest() != audited.ranks_sha256:
         return None
     config = str(Path(model_dir) / "tokenizer_config.json")
-    return gigatoken.gigatoken_rs.BPETokenizer.from_tiktoken_model(str(ranks), config, audited.ranks_scheme)
+    return extension.BPETokenizer.from_tiktoken_model(str(ranks), config, audited.ranks_scheme)
 
 
-def build_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Any | None:
-    """gigatoken's encoder of the snapshot in ``model_dir``, if it gives ``audited``'s probe ids; else ``None``."""
+def build_audited_gigatoken(
+    model_dir: str, audited: AuditedTokenizer, extension: ModuleType | None = None
+) -> Any | None:
+    """gigatoken's encoder of the snapshot in ``model_dir``, if it gives ``audited``'s probe ids; else ``None``.
+    ``extension`` (default: the installed gigatoken's) builds it from the audit's rank file; the patched extension's
+    backend is used bare, as ``gigatoken.Tokenizer`` takes only the installed one's, and has the same ``encode`` and
+    ``encode_batch``."""
     if gigatoken is None:
         return None
+    installed = gigatoken.gigatoken_rs
     try:
-        native = gigatoken.Tokenizer(_audited_backend(model_dir, audited) or model_dir)
+        backend = _audited_backend(model_dir, audited, extension or installed)
+        if extension not in (None, installed) and backend is not None:
+            native = backend
+        else:
+            native = gigatoken.Tokenizer(backend or model_dir)
         ids = [native.encode(text).tolist() for text in audited.probes]
     except Exception as exc:  # a snapshot gigatoken cannot load leaves the tokenizer to transformers
         logger.info("gigatoken cannot load %s (%s); loading the tokenizer.", model_dir, exc)
@@ -367,6 +380,20 @@ def build_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Any | 
         logger.info("gigatoken diverges from the audit of %s; loading the tokenizer.", model_dir)
         return None
     return native
+
+
+def start_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Future[Any | None]:
+    """:func:`build_audited_gigatoken`'s encoder as a future. With a recorded rank file and the patched extension,
+    whose build releases the GIL, it builds on a thread while the caller goes on; otherwise it is built here."""
+    patched = load_patched_gigatoken(audited.libraries.get("gigatoken", "")) if audited.ranks else None
+    if gigatoken is None or patched is None:
+        built: Future[Any | None] = Future()
+        built.set_result(build_audited_gigatoken(model_dir, audited))
+        return built
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="audited-gigatoken")
+    built = pool.submit(build_audited_gigatoken, model_dir, audited, patched)
+    pool.shutdown(wait=False)
+    return built
 
 
 def audited_gigatoken_encoder(tokenizer: PreTrainedTokenizer, native: Any) -> _GigatokenBatchEncoder:

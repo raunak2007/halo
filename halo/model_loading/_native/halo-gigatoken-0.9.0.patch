@@ -1,0 +1,54 @@
+diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
+--- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
++++ ./pyproject.toml	2026-12-07 00:43:09
+@@ -3,7 +3,7 @@
+ build-backend = "maturin"
+ 
+ [project]
+-name = "gigatoken"
++name = "halo-gigatoken"
+ description = "Tokenize your documents at GB/s"
+ readme = "README.md"
+ license = "MIT"
+@@ -53,7 +53,7 @@
+ Issues = "https://github.com/marcelroed/gigatoken/issues"
+ 
+ [tool.maturin]
+-module-name = "gigatoken.gigatoken_rs"
++module-name = "halo_gigatoken_rs"
+ strip = true
+ exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
+ 
+diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
+--- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
++++ ./src/lib.rs	2026-12-07 00:43:09
+@@ -76,6 +76,7 @@
+     /// (e.g. the moonshotai Kimi line) — with the named pretokenizer scheme.
+     #[staticmethod]
+     fn from_tiktoken_model(
++        py: Python<'_>,
+         model_path: PathBuf,
+         config_path: PathBuf,
+         pretokenizer: &str,
+@@ -86,8 +87,11 @@
+                  gpt2, gpt4, qwen2, qwen35, olmo3, deepseek_v3, o200k, nemotron, kimi"
+             ))
+         })?;
++        // Halo patch: build with the GIL released, so other Python threads run during the build.
++        let tokenizer =
++            py.detach(|| load_tokenizer::tiktoken::load_tiktoken_model(&model_path, &config_path, scheme))?;
+         Ok(Self {
+-            tokenizer: load_tokenizer::tiktoken::load_tiktoken_model(&model_path, &config_path, scheme)?,
++            tokenizer,
+             workers: WorkerPool::new(),
+         })
+     }
+@@ -530,7 +534,7 @@
+ // ---------------------------------------------------------------------------
+ 
+ #[pymodule]
+-fn gigatoken_rs<'py>(py: Python, m: &Bound<'py, PyModule>) -> PyResult<()> {
++fn halo_gigatoken_rs<'py>(py: Python, m: &Bound<'py, PyModule>) -> PyResult<()> {
+     m.add("SpecialTokenFound", py.get_type::<SpecialTokenFound>())?;
+     m.add_function(wrap_pyfunction!(train_bpe, m)?)?;
+     m.add_class::<FileSource>()?;

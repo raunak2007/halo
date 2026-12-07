@@ -10,7 +10,7 @@ import base64
 import hashlib
 import json
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -92,19 +92,24 @@ def find_audited_tokenizer(model_dir: str | Path) -> AuditedTokenizer | None:
 
 class DeferredTokenizer:
     """Stands in for ``load()``'s tokenizer, whose snapshot is ``audited``: its EOS and pad tokens, EOS id, length and
-    name come from the audit, and ``native`` is a gigatoken encoder checked on the audit's probes; anything else loads
-    the tokenizer once and hands every access to it, ``isinstance`` included. ``type()`` tells the stand-in apart."""
+    name come from the audit, and ``native`` gives a gigatoken encoder checked on the audit's probes, or ``None``;
+    anything else loads the tokenizer once and hands every access to it, ``isinstance`` included. ``type()`` tells the
+    stand-in apart."""
 
-    def __init__(self, name_or_path: str, audited: AuditedTokenizer, native: Any, load: Callable[[], Any]):
+    def __init__(self, name_or_path: str, audited: AuditedTokenizer, native: Future[Any], load: Callable[[], Any]):
         object.__setattr__(self, "name_or_path", name_or_path)
         object.__setattr__(self, "audited", audited)
-        object.__setattr__(self, "native", native)
+        object.__setattr__(self, "_native", native)
         object.__setattr__(self, "eos_token", audited.eos_token)
         object.__setattr__(self, "eos_token_id", audited.eos_token_id)
         object.__setattr__(self, "pad_token", audited.pad_token)
         object.__setattr__(self, "split_special_tokens", False)  # recorded with the default, as loaded
         object.__setattr__(self, "_load", load)
         object.__setattr__(self, "_loaded", None)
+
+    def native_encoder(self) -> Any | None:
+        """The checked gigatoken encoder once its build is done; ``None`` if gigatoken diverged or failed."""
+        return self._native.result()
 
     def materialize(self) -> Any:
         """The loaded tokenizer, loaded on first call."""
@@ -118,7 +123,7 @@ class DeferredTokenizer:
         return type(self.materialize())
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("__") or name in ("_load", "_loaded"):
+        if name.startswith("__") or name in ("_load", "_loaded", "_native"):
             raise AttributeError(name)
         return getattr(self.materialize(), name)
 

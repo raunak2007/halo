@@ -4,6 +4,9 @@ and loads it for any other use; a snapshot, library or encoder off the audit loa
 import hashlib
 import json
 import shutil
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pyarrow as pa
@@ -18,6 +21,7 @@ from halo.data.preprocessed.tokenization import tokenize_dataset
 from halo.data.sources.loading import load_local_parquet
 from halo.model_loading import deferred_tokenizer as dt
 from halo.model_loading import glibc_heap
+from halo.model_loading import patched_gigatoken as pg
 from halo.model_loading import tokenizer_backend as tb
 from tests.common.models import QWEN3_0_6B
 from tests.common.tokenizers import skip_uncached
@@ -164,6 +168,7 @@ def test_a_recorded_rank_file_builds_the_encoder_and_bakes_the_same_rows(snapsho
     monkeypatch.setattr(tb, "_audited_backend", lambda *args: built.append(backend(*args)) or built[-1])
     deferred = tool.load_tokenizer(_config(snapshot))
     assert type(deferred) is dt.DeferredTokenizer
+    assert deferred.native_encoder() is not None
     assert built and built[0] is not None, "the rank file was not used"
     rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
     loaded = AutoTokenizer.from_pretrained(snapshot)
@@ -174,7 +179,7 @@ def test_a_recorded_rank_file_builds_the_encoder_and_bakes_the_same_rows(snapsho
 
 def test_a_rank_file_other_than_the_recorded_one_is_not_used(snapshot, ranked, dataset):
     (tb.TOKENIZER_RANKS_DIR / "snapshot.tiktoken").write_bytes(b"AA== 0\n")
-    assert tb._audited_backend(str(snapshot), ranked) is None
+    assert tb._audited_backend(str(snapshot), ranked, tb.gigatoken.gigatoken_rs) is None
     deferred = tool.load_tokenizer(_config(snapshot))  # from the tokenizer.json instead
     assert type(deferred) is dt.DeferredTokenizer
     loaded = AutoTokenizer.from_pretrained(snapshot)
@@ -188,6 +193,86 @@ def test_the_heap_is_padded_and_restored_where_glibc_allows():
     padded = glibc_heap.pad_glibc_heap()
     glibc_heap.restore_glibc_heap()
     assert isinstance(padded, bool)
+
+
+needs_patched_extension = pytest.mark.skipif(
+    pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION) is None
+    or tb.gigatoken is None
+    or dt.installed_libraries().get("gigatoken") != pg.PATCHED_FROM_VERSION,
+    reason="the patched gigatoken extension applies only to its gigatoken release on Linux x86-64",
+)
+
+
+def _steps_inside(build) -> int:
+    """This thread's loop steps strictly between the start and the end of ``build`` on another thread. The switch
+    interval is raised so the interpreter never preempts that thread: it gives the GIL up only where ``build`` releases
+    it, so a build that holds it leaves no step inside."""
+    span: list[float] = []
+    stamps: list[float] = []
+
+    def timed() -> None:
+        span.append(time.perf_counter())
+        build()
+        span.append(time.perf_counter())
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(60.0)
+    try:
+        worker = threading.Thread(target=timed)
+        worker.start()
+        while worker.is_alive():
+            stamps.append(time.perf_counter())
+            time.sleep(0)  # hands the GIL over whenever the other thread wants it
+        worker.join()
+    finally:
+        sys.setswitchinterval(interval)
+    return sum(span[0] < stamp < span[1] for stamp in stamps)
+
+
+@needs_patched_extension
+def test_the_patched_extension_builds_from_a_rank_file_with_the_gil_released(snapshot, ranked):
+    ranks = str(tb.TOKENIZER_RANKS_DIR / ranked.ranks)
+    config = str(snapshot / "tokenizer_config.json")
+    patched = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    installed = tb.gigatoken.gigatoken_rs
+    assert _steps_inside(lambda: installed.BPETokenizer.from_tiktoken_model(ranks, config, "qwen2")) == 0
+    assert _steps_inside(lambda: patched.BPETokenizer.from_tiktoken_model(ranks, config, "qwen2")) > 100
+
+
+@needs_patched_extension
+def test_a_ranked_audit_builds_on_a_thread_and_bakes_the_loaded_tokenizers_rows(snapshot, ranked, dataset):
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert type(deferred) is dt.DeferredTokenizer
+    assert isinstance(deferred.native_encoder(), pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION).BPETokenizer)
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert deferred._loaded is None, "the bake loaded the tokenizer"
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    assert rows["input_ids"] == [
+        ids + [loaded.eos_token_id] for ids in loaded([t for t in dataset["text"] if t])["input_ids"]
+    ]
+
+
+@needs_patched_extension
+def test_a_thread_built_encoder_off_the_audit_leaves_the_bake_to_the_loaded_tokenizer(
+    snapshot, ranked, dataset, monkeypatch
+):
+    monkeypatch.setattr(dt.AuditedTokenizer, "matches_probe_ids", lambda self, ids: False)
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert type(deferred) is dt.DeferredTokenizer and deferred.native_encoder() is None
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert deferred._loaded is not None
+    expected = tokenize_dataset(dataset, AutoTokenizer.from_pretrained(snapshot), _config(snapshot), "train")
+    assert rows["input_ids"] == expected["input_ids"]
+
+
+def test_the_patched_extension_is_refused_off_its_release_or_when_switched_off(monkeypatch):
+    pg.load_patched_gigatoken.cache_clear()
+    monkeypatch.setenv("HALO_PATCHED_GIGATOKEN", "0")
+    assert pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION) is None
+    monkeypatch.delenv("HALO_PATCHED_GIGATOKEN")
+    pg.load_patched_gigatoken.cache_clear()
+    assert pg.load_patched_gigatoken("0.9.1") is None
+    pg.load_patched_gigatoken.cache_clear()
 
 
 if __name__ == "__main__":
