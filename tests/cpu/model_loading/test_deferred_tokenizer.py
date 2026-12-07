@@ -21,6 +21,7 @@ from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.tokenization import tokenize_dataset
 from halo.data.sources.loading import load_local_parquet
 from halo.model_loading import deferred_tokenizer as dt
+from halo.model_loading import early_text_encode
 from halo.model_loading import glibc_heap
 from halo.model_loading import patched_gigatoken as pg
 from halo.model_loading import tokenizer_backend as tb
@@ -38,6 +39,12 @@ TEXTS = [
     "<|im_start|>user\nhi<|im_end|>",
     "word " * 500,
 ]
+
+
+@pytest.fixture(autouse=True)
+def no_offered_encodes(monkeypatch):
+    """Each test starts with no early encode offered and leaves none behind."""
+    monkeypatch.setattr(early_text_encode, "offered_encodes", {})
 
 
 @pytest.fixture(scope="module")
@@ -188,6 +195,39 @@ def test_a_rank_file_other_than_the_recorded_one_is_not_used(snapshot, ranked, d
     assert rows["input_ids"] == [
         ids + [loaded.eos_token_id] for ids in loaded([t for t in dataset["text"] if t])["input_ids"]
     ]
+
+
+def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited, tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    texts = ["Hello world.", "", "Second doc, with numbers 12345.", "Ünïcodé — 🚀"] * 50
+    parquet_file = tmp_path / "texts.parquet"
+    pq.write_table(pa.table({"text": texts}), parquet_file)
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert type(deferred) is dt.DeferredTokenizer
+    assert early_text_encode.offered_encodes["text"].native == deferred.native_encoder
+    dataset = load_local_parquet(str(parquet_file))["train"]
+    started = early_text_encode.offered_encodes["text"]
+    assert started._thread is not None, "the load did not start the encode"
+    taken = []
+    take = started.take
+    monkeypatch.setattr(started, "take", lambda *args: taken.append(take(*args)) or taken[-1])
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert taken and taken[0] is not None, "the bake did not take the early encode"
+    assert "text" not in early_text_encode.offered_encodes
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    assert rows["input_ids"] == [ids + [loaded.eos_token_id] for ids in loaded([t for t in texts if t])["input_ids"]]
+
+
+def test_an_early_encode_of_another_file_or_encoder_is_not_taken():
+    column = pa.chunked_array([pa.array(["a", "bb"])])
+    native, rows = object(), pa.chunked_array([pa.array([[1, 0], [2, 0]])])
+    encode = early_text_encode.EarlyTextEncode("text", lambda: native, 0, lambda _: rows)
+    encode.start("one.arrow", column)
+    assert encode.take("other.arrow", column, native, 0) is None
+    assert encode.take("one.arrow", column, object(), 0) is None
+    assert encode.take("one.arrow", column, native, 1) is None
+    assert encode.take("one.arrow", pa.chunked_array([pa.array(["a", "bbb"])]), native, 0) is None
+    assert encode.take("one.arrow", column, native, 0) is rows
 
 
 def test_the_heap_is_padded_and_restored_where_glibc_allows():

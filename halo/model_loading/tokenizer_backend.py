@@ -20,6 +20,7 @@ from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from halo.env import env_flag
 from halo.model_loading.deferred_tokenizer import TOKENIZER_RANKS_DIR
+from halo.model_loading.early_text_encode import take_early_text_encode
 from halo.model_loading.gigatoken_process import (
     GigatokenProcess,
     column_digest,
@@ -350,6 +351,10 @@ class _GigatokenBatchEncoder:
         """``column``'s non-null, non-empty strings → ``encode_strings_with_eos``'s rows. Where a gigatoken process
         already holds a verified encoder and ``column`` is column ``field`` of the Arrow file ``source_file``, the
         process encodes it there; otherwise, or if it declines, this process does."""
+        if source_file is not None and self._native is not None and (early := take_early_text_encode(field)):
+            rows = early.take(source_file, column, self._native, eos_id)
+            if rows is not None and self._tokenizer.split_special_tokens == self._split_special_tokens:
+                return rows
         process, self._process = self._process, None
         if process is not None:
             rows = None

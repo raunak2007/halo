@@ -41,6 +41,7 @@ from halo.data.sources.s3_dataset_store import load_dataset_from_s3_uri, share_c
 from halo.data.sources.sharded_dataset import ShardedDatasetLoader
 from halo.hardware import available_cpu_count
 from halo.log import info_logger
+from halo.model_loading.early_text_encode import start_early_text_encodes
 from halo.model_loading.gigatoken_process import prefetch_text_bake
 from halo.model_loading.patched_gigatoken import get_running_native_builds
 from halo.runtime.collectives import combine_across_ranks
@@ -121,6 +122,8 @@ def load_local_parquet(path: str) -> DatasetDict:
                     group = _read_row_group(path, parquet, index)
                     with contextlib.suppress(pa.ArrowInvalid):  # over 2 GiB of one string column: keep its chunks
                         group = group.combine_chunks()
+                    if parquet.num_row_groups == 1:  # the whole file: a bake's encode may start on it now
+                        start_early_text_encodes(cache_file, group)
                     writer.write_table(group, max_chunksize=max(1, group.num_rows))
             os.replace(partial, cache_file)
         finally:

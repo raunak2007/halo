@@ -9,6 +9,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 
+import pyarrow as pa
 from accelerate import PartialState
 from datasets import Dataset, DatasetDict
 from filelock import FileLock, Timeout
@@ -30,9 +31,14 @@ from halo.data.vlm_render import apply_image_pixel_bounds
 from halo.env import env_flag
 from halo.hardware import available_cpu_count
 from halo.model_loading.deferred_tokenizer import DeferredTokenizer, find_audited_tokenizer
-from halo.model_loading.gigatoken_process import start_gigatoken_process
+from halo.model_loading.early_text_encode import EarlyTextEncode, offer_early_text_encode
+from halo.model_loading.gigatoken_process import kept_strings, start_gigatoken_process
 from halo.model_loading.glibc_heap import pad_glibc_heap, restore_glibc_heap
-from halo.model_loading.tokenizer_backend import send_gigatoken_probes, start_audited_gigatoken
+from halo.model_loading.tokenizer_backend import (
+    audited_gigatoken_encoder,
+    send_gigatoken_probes,
+    start_audited_gigatoken,
+)
 from halo.model_loading.tokenizer_setup import adopt_tokenizer_chat_template, resolve_tokenizer, set_run_chat_template
 from halo.runtime.ranks import is_multi_rank_run
 
@@ -123,7 +129,25 @@ def _defer_audited_tokenizer(config: PreprocessingConfig) -> DeferredTokenizer |
         return None
     tokenizer = DeferredTokenizer(config.model_name_or_path, audited, native, lambda: _load_hf_tokenizer(config))
     _log_tokenizer(tokenizer)
+    if config.pack_sequences and config.append_eos and config.tokenizer_backend == "hf":
+        _offer_early_encode(tokenizer, config)
     return tokenizer
+
+
+def _offer_early_encode(tokenizer: DeferredTokenizer, config: PreprocessingConfig) -> None:
+    """Let the dataset's load start the bake's encode of ``config.text_field`` as soon as it decodes the column."""
+    if config.train_on_completions_only or config.reasoning_effort_field:
+        return
+    eos_id = tokenizer.audited.eos_token_id
+    threads = max(1, min(available_cpu_count(), os.cpu_count() or 1))
+
+    def encode(column: pa.ChunkedArray) -> pa.ChunkedArray | None:
+        if (native := tokenizer.native_encoder()) is None:
+            return None
+        encoder = audited_gigatoken_encoder(tokenizer, native)
+        return encoder.encode_strings_with_eos(kept_strings(column), eos_id, threads)
+
+    offer_early_text_encode(EarlyTextEncode(config.text_field, tokenizer.native_encoder, eos_id, encode))
 
 
 def _load_hf_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
