@@ -301,12 +301,17 @@ def _decode_window(
 
 
 def _native_decode(
-    source: pa.Buffer, column: pq.ColumnChunkMetaData, dictionary: _Page | None, pages: list[_Page], optional: bool
+    source: pa.Buffer,
+    column: pq.ColumnChunkMetaData,
+    dictionary: _Page | None,
+    pages: list[_Page],
+    optional: bool,
+    threads: int,
 ) -> pa.Array | None:
     """The chunk decoded in one pass by Halo's gigatoken extension (``_decode_string_pages``: pages decompressed and
     their values copied into one buffer on its threads), where it loads and the chunk's pages are v1 pages of PLAIN
     values or of indices into a PLAIN dictionary, snappy-compressed or not; ``None`` otherwise, or where it declines
-    (a null, invalid UTF-8, offsets past int32)."""
+    (a null, invalid UTF-8, offsets past int32). It decodes on ``threads`` threads, as the windows would."""
     codec = {"UNCOMPRESSED": 0, "SNAPPY": 1}.get(column.compression)
     decode = getattr(native_extension(), "_decode_string_pages", None)
     if codec is None or decode is None:
@@ -328,7 +333,7 @@ def _native_decode(
         else:
             return None
         specs.append((kind, page.payload, page.end - page.payload, page.uncompressed, page.rows))
-    built = decode(np.frombuffer(source, np.uint8), np.array(specs, np.int64).ravel(), codec, optional)
+    built = decode(np.frombuffer(source, np.uint8), np.array(specs, np.int64).ravel(), codec, optional, threads)
     if built is None:
         return None
     offsets, values = built
@@ -392,7 +397,9 @@ def read_string_column_in_windows(
     ):
         raise ValueError("not a flat string column")
     dictionary, pages = _pages(view, column)
-    if (array := _native_decode(source, column, dictionary, pages, leaf.max_definition_level == 1)) is not None:
+    if (
+        array := _native_decode(source, column, dictionary, pages, leaf.max_definition_level == 1, threads)
+    ) is not None:
         return pa.chunked_array([array])
     # A whole number of rounds of the threads, each window ending at the first page boundary past its share of rows:
     # windows of one round finish together, and fewer windows each pay less of their footer and reader.
