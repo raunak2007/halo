@@ -27,7 +27,7 @@ from halo.model_loading.gigatoken_process import (
     kept_strings,
     take_gigatoken_process,
 )
-from halo.model_loading.patched_gigatoken import load_patched_gigatoken
+from halo.model_loading.patched_gigatoken import load_patched_gigatoken, native_build_running
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizer
@@ -402,6 +402,11 @@ def build_audited_gigatoken(
     return native
 
 
+def _build_audited_gigatoken_counted(model_dir: str, audited: AuditedTokenizer, extension: ModuleType) -> Any | None:
+    with native_build_running():
+        return build_audited_gigatoken(model_dir, audited, extension)
+
+
 def start_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Future[Any | None]:
     """:func:`build_audited_gigatoken`'s encoder as a future. With a recorded rank file and the patched extension,
     whose build releases the GIL, it builds on a thread while the caller goes on; otherwise it is built here."""
@@ -411,7 +416,7 @@ def start_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Future
         built.set_result(build_audited_gigatoken(model_dir, audited))
         return built
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="audited-gigatoken")
-    built = pool.submit(build_audited_gigatoken, model_dir, audited, patched)
+    built = pool.submit(_build_audited_gigatoken_counted, model_dir, audited, patched)
     pool.shutdown(wait=False)
     return built
 

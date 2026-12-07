@@ -11,6 +11,9 @@ import importlib.util
 import logging
 import platform
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 
@@ -22,6 +25,28 @@ NATIVE_DIR = Path(__file__).with_name("_native")
 PATCHED_GIGATOKEN_FILE = NATIVE_DIR / "halo_gigatoken_rs.abi3.so"
 # The gigatoken release the extension was built from: the audit's gigatoken version must be this one.
 PATCHED_FROM_VERSION = "0.9.0"
+
+_running_builds = 0
+_running_builds_lock = threading.Lock()
+
+
+@contextmanager
+def native_build_running() -> Iterator[None]:
+    """Counts an encoder build on a thread of its own while the block runs (see :func:`get_running_native_builds`)."""
+    global _running_builds
+    with _running_builds_lock:
+        _running_builds += 1
+    try:
+        yield
+    finally:
+        with _running_builds_lock:
+            _running_builds -= 1
+
+
+def get_running_native_builds() -> int:
+    """How many encoder builds run on threads of their own now: a CPU-wide decode leaves each one a CPU, as a build
+    sharing every CPU with the decode threads finished well after them."""
+    return _running_builds
 
 
 @functools.cache

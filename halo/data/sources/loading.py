@@ -42,6 +42,7 @@ from halo.data.sources.sharded_dataset import ShardedDatasetLoader
 from halo.hardware import available_cpu_count
 from halo.log import info_logger
 from halo.model_loading.gigatoken_process import prefetch_text_bake
+from halo.model_loading.patched_gigatoken import get_running_native_builds
 from halo.runtime.collectives import combine_across_ranks
 from halo.runtime.consensus import (
     agree_probe_across_ranks,
@@ -72,7 +73,7 @@ _WINDOWED_COLUMN_BYTES = 32 << 20
 def _read_row_group(path: str, parquet: pq.ParquetFile, index: int) -> pa.Table:
     """Row group ``index`` as ``read_row_group`` gives it, its large flat string columns decoded in page windows on
     several threads (pyarrow decodes one column chunk on one thread), the rest the ordinary way."""
-    threads = max(1, min(available_cpu_count(), os.cpu_count() or 1))
+    threads = max(1, min(available_cpu_count(), os.cpu_count() or 1) - get_running_native_builds())
     group = parquet.metadata.row_group(index)
     leaves = {group.column(leaf).path_in_schema: leaf for leaf in range(group.num_columns)}
     schema = parquet.schema_arrow
