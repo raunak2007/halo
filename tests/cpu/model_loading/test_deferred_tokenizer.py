@@ -17,6 +17,7 @@ import pytest
 from huggingface_hub import try_to_load_from_cache
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
+from halo.data.pipeline.map_cache_key import rank_stable_dataset_id
 from halo.data.preprocessed import prepare_dataset_tool as tool
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.tokenization import tokenize_dataset
@@ -208,6 +209,15 @@ def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited
     dataset = load_local_parquet(str(parquet_file))["train"]
     started = early_text_encode.offered_encodes["text"]
     assert started._thread is not None, "the load did not start the encode"
+    assert dataset.cache_files == [] and not list((tmp_path / "cache").glob("halo-parquet-*")), (
+        "a cache file was written"
+    )
+    offered, early_text_encode.offered_encodes = early_text_encode.offered_encodes, {}
+    from_file = load_local_parquet(str(parquet_file))["train"]  # nothing offered: read back from the cache file
+    early_text_encode.offered_encodes = offered
+    assert from_file.cache_files and dataset.features == from_file.features
+    assert dataset.data.table.equals(from_file.data.table)
+    assert rank_stable_dataset_id(dataset) == rank_stable_dataset_id(from_file)
     taken = []
     take = started.take
     monkeypatch.setattr(started, "take", lambda *args: taken.append(take(*args)) or taken[-1])
@@ -228,6 +238,16 @@ def test_an_early_encode_of_another_file_or_encoder_is_not_taken():
     assert encode.take("one.arrow", column, native, 1) is None
     assert encode.take("one.arrow", pa.chunked_array([pa.array(["a", "bbb"])]), native, 0) is None
     assert encode.take("one.arrow", column, native, 0) is rows
+
+
+def test_an_early_encode_of_a_table_in_memory_is_taken_only_for_its_own_buffers():
+    column = pa.chunked_array([pa.array(["a", "bb"])])
+    native, rows = object(), pa.chunked_array([pa.array([[1, 0], [2, 0]])])
+    encode = early_text_encode.EarlyTextEncode("text", lambda: native, 0, lambda _: rows)
+    encode.start(None, column)
+    assert encode.take("one.arrow", column, native, 0) is None
+    assert encode.take(None, pa.chunked_array([pa.array(["a", "bb"])]), native, 0) is None  # same strings, a copy
+    assert encode.take(None, column, native, 0) is rows
 
 
 def test_the_heap_is_padded_and_restored_where_glibc_allows():

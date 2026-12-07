@@ -1,6 +1,7 @@
-"""A raw-text bake's encode, started on a thread as soon as its column is decoded and before the column's Arrow cache
-file is written and read back. The bake takes it only for the encoder it was made with and the same column of that
-file; otherwise it encodes the column itself."""
+"""A raw-text bake's encode, started on a thread as soon as its column is decoded, before the column's Arrow cache
+file is written and read back, or in place of that file where the load keeps the decoded table in memory. The bake
+takes it only for the encoder it was made with and the same column (of that file, or the same Arrow buffers);
+otherwise it encodes the column itself."""
 
 from __future__ import annotations
 
@@ -31,14 +32,17 @@ class EarlyTextEncode:
         self._thread: threading.Thread | None = None
         self._source: str | None = None
         self._digest: str | None = None
+        # Held for a column kept in memory, so its buffers cannot be freed and their addresses reused before the take.
+        self._column: pa.ChunkedArray | None = None
         self._rows: pa.ChunkedArray | None = None
 
-    def start(self, source: str, column: pa.ChunkedArray) -> None:
+    def start(self, source: str | None, column: pa.ChunkedArray) -> None:
         """Encode ``column`` on a thread: it is about to be written as column ``text_field`` of the Arrow file
-        ``source``."""
+        ``source``, or, where ``source`` is None, kept in memory as that column of the loaded table."""
         if self._thread is not None:
             return
         self._source, self._digest = source, column_digest(column)
+        self._column = column if source is None else None
         self._thread = threading.Thread(target=self._run, args=(column,), name="halo-early-text-encode", daemon=True)
         self._thread.start()
 
@@ -48,15 +52,39 @@ class EarlyTextEncode:
         except Exception as error:  # noqa: BLE001 (the bake encodes the column itself)
             logger.debug(f"early encode of {self.text_field!r} failed ({error!r})")
 
-    def take(self, source: str, column: pa.ChunkedArray, native: Any, eos_id: int) -> pa.ChunkedArray | None:
-        """The rows of ``column``, column ``text_field`` of ``source``, if this encode was made with ``native`` and
-        ``eos_id`` and started on that column of that file; ``None`` otherwise."""
+    def take(self, source: str | None, column: pa.ChunkedArray, native: Any, eos_id: int) -> pa.ChunkedArray | None:
+        """The rows of ``column``, column ``text_field`` of the Arrow file ``source`` (None for a table in memory), if
+        this encode was made with ``native`` and ``eos_id`` and started on that column of that file, or on these very
+        buffers; ``None`` otherwise."""
         if self._thread is None or eos_id != self.eos_id or native is not self.native():
             return None
         self._thread.join()
         if source != self._source or column_digest(column) != self._digest:
             return None
+        if self._source is None and not _same_buffers(column, self._column):
+            return None
         return self._rows
+
+
+def _same_buffers(column: pa.ChunkedArray, started: pa.ChunkedArray | None) -> bool:
+    """Whether ``column`` is a view of exactly the memory ``started`` holds: the same chunks over the same buffers."""
+    if started is None or column.num_chunks != started.num_chunks:
+        return False
+    for chunk, other in zip(column.chunks, started.chunks, strict=True):
+        if chunk.offset != other.offset or len(chunk) != len(other):
+            return False
+        mine, theirs = chunk.buffers(), other.buffers()
+        if len(mine) != len(theirs):
+            return False
+        for a, b in zip(mine, theirs, strict=True):
+            if (a is None) != (b is None) or (a is not None and (a.address, a.size) != (b.address, b.size)):
+                return False
+    return True
+
+
+def wants_early_text_encode(schema: pa.Schema) -> bool:
+    """Whether an encode is offered for a string column of a table with ``schema``."""
+    return any(field in schema.names and pa.types.is_string(schema.field(field).type) for field in offered_encodes)
 
 
 # By text field: each encode offered and not yet taken by a bake.
@@ -68,8 +96,9 @@ def offer_early_text_encode(encode: EarlyTextEncode) -> None:
     offered_encodes[encode.text_field] = encode
 
 
-def start_early_text_encodes(source: str, table: pa.Table) -> None:
-    """Start each offered encode whose column ``table``, the whole content of the Arrow file ``source``, holds."""
+def start_early_text_encodes(source: str | None, table: pa.Table) -> None:
+    """Start each offered encode whose column ``table``, the whole content of the Arrow file ``source`` (None for a
+    table the load keeps in memory), holds."""
     for field, encode in offered_encodes.items():
         if field in table.column_names and pa.types.is_string(table.schema.field(field).type):
             encode.start(source, table.column(field))

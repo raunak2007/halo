@@ -10,6 +10,7 @@ from collections.abc import Mapping
 import pyarrow as pa
 import pyarrow.parquet as pq
 from datasets import Dataset, DatasetDict, concatenate_datasets, load_dataset, load_from_disk
+from datasets.table import InMemoryTable
 
 from halo.data.pipeline.coordinated_map import datasets_cache_dir, run_load_rank_first
 from halo.data.pipeline.map_cache_key import stamp_cache_key
@@ -41,7 +42,7 @@ from halo.data.sources.s3_dataset_store import load_dataset_from_s3_uri, share_c
 from halo.data.sources.sharded_dataset import ShardedDatasetLoader
 from halo.hardware import available_cpu_count
 from halo.log import info_logger
-from halo.model_loading.early_text_encode import start_early_text_encodes
+from halo.model_loading.early_text_encode import start_early_text_encodes, wants_early_text_encode
 from halo.model_loading.gigatoken_process import prefetch_text_bake
 from halo.model_loading.patched_gigatoken import get_running_native_builds
 from halo.runtime.collectives import combine_across_ranks
@@ -100,16 +101,37 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int) -> pa.Table:
     return pa.Table.from_arrays(columns, schema=schema)
 
 
+def _load_for_early_encode(path: str, cache_file: str) -> Dataset | None:
+    """The file's one row group in memory, each offered encode of one of its string columns started on it, keyed as
+    the dataset read from ``cache_file`` would be; ``None`` unless the file has one row group and such a column."""
+    parquet = pq.ParquetFile(path)
+    if parquet.num_row_groups != 1 or not wants_early_text_encode(parquet.schema_arrow):
+        return None
+    group = _read_row_group(path, parquet, 0)
+    start_early_text_encodes(None, group)
+    dataset = Dataset(InMemoryTable(group), fingerprint=hashlib.sha256(cache_file.encode()).hexdigest()[:16])
+    # The key rank_stable_dataset_id gives a dataset read from cache_file, so caches derived from it are named alike.
+    stamp_cache_key(dataset, hashlib.md5(cache_file.encode()).hexdigest()[:16])
+    return dataset
+
+
 def load_local_parquet(path: str) -> DatasetDict:
     """One local Parquet file as ``load_dataset("parquet", data_files=path)`` gives it: a ``train`` split with the same
     features and rows, memory-mapped from an Arrow file in the datasets cache. pyarrow decodes each row group on its
     own threads, where datasets' builder decodes one batch at a time on one thread and first sends the Hub a download
     count, even for a local file. The cache file is keyed by the file's path, size and modification time; a writer
-    renames it into place whole, so concurrent ranks never read a partial one."""
+    renames it into place whole, so concurrent ranks never read a partial one.
+
+    A file of one row group with a column a bake's encode was offered for (an audited snapshot's packed raw-text bake
+    in this process, see ``early_text_encode``) is instead kept in memory as decoded, the encode started on it: the
+    whole file is decoded in memory either way, and copying it into the cache file slowed the encode running beside
+    the write. The dataset is keyed as the cache file would key it."""
     stat = os.stat(path)
     identity = f"{os.path.realpath(path)}|{stat.st_size}|{stat.st_mtime_ns}|{pa.__version__}"
     cache_dir = datasets_cache_dir()
     cache_file = os.path.join(cache_dir, f"halo-parquet-{hashlib.sha256(identity.encode()).hexdigest()[:16]}.arrow")
+    if (in_memory := _load_for_early_encode(path, cache_file)) is not None:
+        return DatasetDict({"train": in_memory})
     if not os.path.exists(cache_file):
         os.makedirs(cache_dir, exist_ok=True)
         parquet = pq.ParquetFile(path)

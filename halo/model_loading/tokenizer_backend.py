@@ -350,8 +350,9 @@ class _GigatokenBatchEncoder:
     ) -> pa.ChunkedArray:
         """``column``'s non-null, non-empty strings → ``encode_strings_with_eos``'s rows. Where a gigatoken process
         already holds a verified encoder and ``column`` is column ``field`` of the Arrow file ``source_file``, the
-        process encodes it there; otherwise, or if it declines, this process does."""
-        if source_file is not None and self._native is not None and (early := take_early_text_encode(field)):
+        process encodes it there; otherwise, or if it declines, this process does. An encode the load started on the
+        column (``source_file`` None for a table it kept in memory) is taken where it matches."""
+        if self._native is not None and (early := take_early_text_encode(field)):
             rows = early.take(source_file, column, self._native, eos_id)
             if rows is not None and self._tokenizer.split_special_tokens == self._split_special_tokens:
                 return rows
