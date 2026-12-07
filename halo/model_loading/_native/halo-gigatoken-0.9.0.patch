@@ -21,7 +21,7 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-07 01:49:19
++++ ./src/lib.rs	2026-12-07 04:10:32
 @@ -76,6 +76,7 @@
      /// (e.g. the moonshotai Kimi line) — with the named pretokenizer scheme.
      #[staticmethod]
@@ -43,7 +43,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
              workers: WorkerPool::new(),
          })
      }
-@@ -146,6 +150,68 @@
+@@ -146,6 +150,73 @@
          })
      }
  
@@ -78,11 +78,14 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +                end += count as i32 + 1;
 +                row_offsets.push(end);
 +            }
-+            let mut values = vec![0i64; total as usize];
++            // Uninitialized, on huge pages: every slot is written exactly once below, so neither the kernel's
++            // zeroing of 4 KiB pages one fault at a time nor a zero fill comes before the writes.
++            let mut values: Vec<i64> = Vec::with_capacity(total as usize);
++            crate::bpe::madvise_hugepage(values.as_mut_ptr() as *mut u8, total as usize * 8);
 +            // Disjoint runs of whole rows, one task each: (rows, their output slice, where their ids start in flat).
 +            let rows_per_run = counts.len().div_ceil(rayon::current_num_threads() * 8).max(1);
 +            let mut runs = Vec::new();
-+            let (mut rest, mut row, mut source) = (&mut values[..], 0usize, 0usize);
++            let (mut rest, mut row, mut source) = (&mut values.spare_capacity_mut()[..total as usize], 0usize, 0usize);
 +            while row < counts.len() {
 +                let stop = (row + rows_per_run).min(counts.len());
 +                let width = (row_offsets[stop] - row_offsets[row]) as usize;
@@ -97,13 +100,15 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +                for row in rows {
 +                    let count = counts[row] as usize;
 +                    for (slot, &id) in out[at..at + count].iter_mut().zip(&flat[source..source + count]) {
-+                        *slot = id as i64;
++                        slot.write(id as i64);
 +                    }
-+                    out[at + count] = eos_id;
++                    out[at + count].write(eos_id);
 +                    at += count + 1;
 +                    source += count;
 +                }
 +            });
++            // SAFETY: the runs cover all `total` slots (each row's ids and its EOS), and each was written above.
++            unsafe { values.set_len(total as usize) };
 +            Some((values, row_offsets))
 +        });
 +        Ok(built.map(|(values, row_offsets)| (values.into_pyarray(py), row_offsets.into_pyarray(py))))
@@ -112,7 +117,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      /// encode_batch returned as plain Python lists (one list of ints per
      /// document), assembled in Rust for callers that need lists — same
      /// inputs and `parallel` keyword as encode_batch, which would otherwise
-@@ -530,7 +596,7 @@
+@@ -530,7 +601,7 @@
  // ---------------------------------------------------------------------------
  
  #[pymodule]
