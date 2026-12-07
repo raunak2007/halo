@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
 --- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-07 00:43:09
++++ ./pyproject.toml	2026-12-07 07:58:03
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -19,9 +19,86 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  strip = true
  exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
  
+diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
+--- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
++++ ./src/bpe/pretoken_cache.rs	2026-12-07 07:58:03
+@@ -344,6 +344,26 @@
+         self.len
+     }
+ 
++    /// Halo patch: this table's entries in a fresh table of at least
++    /// `min_slots` slots (sized as [`Self::with_at_least`]), rehashed as
++    /// [`Self::grow`] does; values are copied as they are, so spilled
++    /// ones still point into the same token arena's offsets.
++    pub(crate) fn copy_with_at_least(&self, min_slots: usize) -> Self {
++        let mut out = Self::with_at_least(self.len, min_slots);
++        for i in 0..self.slots.cap {
++            // SAFETY: i < self.slots.cap.
++            let e = *unsafe { self.slots.get(i) };
++            if e.key == EMPTY_KEY {
++                continue;
++            }
++            let idx = out.first_empty(crate::pretokenize::pretoken_key_hash(e.key));
++            // SAFETY: first_empty returns an in-bounds index.
++            unsafe { *out.slots.get_mut(idx) = e };
++        }
++        out.len = self.len;
++        out
++    }
++
+     pub(crate) fn capacity(&self) -> usize {
+         self.slots.cap
+     }
+diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
+--- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
++++ ./src/bpe/tiktoken.rs	2026-12-07 07:58:03
+@@ -651,18 +651,31 @@
+             .next_power_of_two();
+         let arena_cap = (expected_bytes / 256).min(1 << 24);
+         let long_cap = (expected_bytes / 8192).min(1 << 20);
+-        let mut token_arena = Vec::with_capacity(arena_cap);
+-        let mut pretoken_cache = Self::seeded_pretoken_cache(
+-            &self.vocab,
+-            self.byte_remapping.as_ref(),
+-            self.pair_ranks.as_deref(),
+-            &self.merges,
+-            self.ranked_merges.as_deref(),
+-            self.ignore_merges,
+-            &self.vocab_inv,
+-            &mut token_arena,
+-            cache_slots,
+-        );
++        // Halo patch: a parent whose cache holds no more entries than its
++        // vocab (its seed, the added-token overwrites and a few encodes)
++        // hands the fork a copy of it with its arena, so spilled values keep
++        // their offsets, instead of every worker re-running the merge over
++        // each short vocab entry; any parent cache entry is the encoding a
++        // miss on its bytes gives. A larger cache is not copied.
++        let (mut token_arena, mut pretoken_cache) = if self.pretoken_cache.len() <= self.vocab.len() {
++            let mut token_arena = Vec::with_capacity(arena_cap.max(self.token_arena.len()));
++            token_arena.extend_from_slice(&self.token_arena);
++            (token_arena, self.pretoken_cache.copy_with_at_least(cache_slots))
++        } else {
++            let mut token_arena = Vec::with_capacity(arena_cap);
++            let pretoken_cache = Self::seeded_pretoken_cache(
++                &self.vocab,
++                self.byte_remapping.as_ref(),
++                self.pair_ranks.as_deref(),
++                &self.merges,
++                self.ranked_merges.as_deref(),
++                self.ignore_merges,
++                &self.vocab_inv,
++                &mut token_arena,
++                cache_slots,
++            );
++            (token_arena, pretoken_cache)
++        };
+         // The vocab seed above holds the plain seed encoding of every short
+         // byte string (merge result, or own ID under `ignore_merges`);
+         // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-07 04:10:32
++++ ./src/lib.rs	2026-12-07 07:58:03
 @@ -76,6 +76,7 @@
      /// (e.g. the moonshotai Kimi line) — with the named pretokenizer scheme.
      #[staticmethod]
