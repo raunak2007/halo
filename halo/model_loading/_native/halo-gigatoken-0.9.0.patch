@@ -21,7 +21,7 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-07 00:43:09
++++ ./src/lib.rs	2026-12-07 01:49:19
 @@ -76,6 +76,7 @@
      /// (e.g. the moonshotai Kimi line) — with the named pretokenizer scheme.
      #[staticmethod]
@@ -43,7 +43,76 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
              workers: WorkerPool::new(),
          })
      }
-@@ -530,7 +534,7 @@
+@@ -146,6 +150,68 @@
+         })
+     }
+ 
++    /// Halo patch: encode the documents an Arrow string array's buffers hold (`offsets`, n + 1 byte offsets into
++    /// `data`) in parallel, and return each document's ids followed by `eos_id` as one int64 buffer, with the int32
++    /// row offsets of that list array; None if those offsets would not fit in int32. The ids are those
++    /// encode_batch gives for the same documents.
++    fn _encode_offsets_with_eos<'py>(
++        &self,
++        py: Python<'py>,
++        offsets: numpy::PyReadonlyArray1<'py, i64>,
++        data: numpy::PyReadonlyArray1<'py, u8>,
++        eos_id: i64,
++    ) -> PyResult<Option<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i32>>)>> {
++        use rayon::prelude::*;
++        let offsets = offsets.as_slice()?;
++        let data = data.as_slice()?;
++        if offsets.windows(2).any(|w| w[0] > w[1]) || offsets.last().is_some_and(|&end| end as usize > data.len()) {
++            return Err(pyo3::exceptions::PyValueError::new_err("offsets out of order or past the data"));
++        }
++        let built = py.detach(|| {
++            let docs: Vec<&[u8]> = offsets.windows(2).map(|w| &data[w[0] as usize..w[1] as usize]).collect();
++            let (flat, counts) = self.encode_regions_ragged(&docs, &DocFormat::Text { separator: None }, true);
++            let total: i64 = counts.iter().sum::<i64>() + counts.len() as i64;
++            if total > i32::MAX as i64 {
++                return None;
++            }
++            let mut row_offsets = Vec::with_capacity(counts.len() + 1);
++            row_offsets.push(0i32);
++            let mut end = 0i32;
++            for &count in &counts {
++                end += count as i32 + 1;
++                row_offsets.push(end);
++            }
++            let mut values = vec![0i64; total as usize];
++            // Disjoint runs of whole rows, one task each: (rows, their output slice, where their ids start in flat).
++            let rows_per_run = counts.len().div_ceil(rayon::current_num_threads() * 8).max(1);
++            let mut runs = Vec::new();
++            let (mut rest, mut row, mut source) = (&mut values[..], 0usize, 0usize);
++            while row < counts.len() {
++                let stop = (row + rows_per_run).min(counts.len());
++                let width = (row_offsets[stop] - row_offsets[row]) as usize;
++                let (head, tail) = rest.split_at_mut(width);
++                runs.push((row..stop, head, source));
++                source += (row_offsets[stop] - row_offsets[row]) as usize - (stop - row);
++                rest = tail;
++                row = stop;
++            }
++            runs.into_par_iter().for_each(|(rows, out, mut source)| {
++                let mut at = 0usize;
++                for row in rows {
++                    let count = counts[row] as usize;
++                    for (slot, &id) in out[at..at + count].iter_mut().zip(&flat[source..source + count]) {
++                        *slot = id as i64;
++                    }
++                    out[at + count] = eos_id;
++                    at += count + 1;
++                    source += count;
++                }
++            });
++            Some((values, row_offsets))
++        });
++        Ok(built.map(|(values, row_offsets)| (values.into_pyarray(py), row_offsets.into_pyarray(py))))
++    }
++
+     /// encode_batch returned as plain Python lists (one list of ints per
+     /// document), assembled in Rust for callers that need lists — same
+     /// inputs and `parallel` keyword as encode_batch, which would otherwise
+@@ -530,7 +596,7 @@
  // ---------------------------------------------------------------------------
  
  #[pymodule]

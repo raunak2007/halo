@@ -9,6 +9,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -273,6 +274,21 @@ def test_the_patched_extension_is_refused_off_its_release_or_when_switched_off(m
     pg.load_patched_gigatoken.cache_clear()
     assert pg.load_patched_gigatoken("0.9.1") is None
     pg.load_patched_gigatoken.cache_clear()
+
+
+@needs_patched_extension
+def test_the_rust_eos_pass_gives_the_installed_gigatokens_ids_on_a_sliced_column(snapshot, ranked):
+    ranks = str(tb.TOKENIZER_RANKS_DIR / ranked.ranks)
+    config = str(snapshot / "tokenizer_config.json")
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    patched = extension.BPETokenizer.from_tiktoken_model(ranks, config, "qwen2")
+    installed = tb.gigatoken.Tokenizer(snapshot)
+    texts = [text for text in TEXTS if text] * 50
+    strings = pa.array(["skipped"] * 7 + texts, pa.string()).slice(7)
+    offsets = np.frombuffer(strings.buffers()[1], dtype=np.int32)[strings.offset : strings.offset + len(strings) + 1]
+    rows = tb._encode_offsets_with_eos(patched, strings, offsets, 151645, threads=3)
+    assert rows is not None and rows.num_chunks == 3
+    assert rows.to_pylist() == [installed.encode(text).tolist() + [151645] for text in texts]
 
 
 if __name__ == "__main__":

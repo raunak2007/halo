@@ -243,6 +243,24 @@ def build_batch_encoder(
     return encode
 
 
+def _encode_offsets_with_eos(
+    native: Any, strings: pa.Array, text_offsets: np.ndarray, eos_id: int, threads: int
+) -> pa.ChunkedArray | None:
+    """``strings``' rows of ids and EOS from the patched extension's one Rust pass over the Arrow buffers, cut into
+    ``threads`` chunks; ``None`` where ``native`` lacks it or the rows overflow int32 offsets."""
+    if not hasattr(native, "_encode_offsets_with_eos"):
+        return None
+    data = np.frombuffer(strings.buffers()[2], dtype=np.uint8)
+    built = native._encode_offsets_with_eos(text_offsets.astype(np.int64), data, eos_id)
+    if built is None:
+        return None
+    values, offsets = built
+    rows = pa.ListArray.from_arrays(pa.array(offsets), pa.array(values))
+    bounds = np.linspace(0, len(rows), max(1, min(threads, len(rows))) + 1).astype(np.int64)
+    starts, stops = bounds[:-1], bounds[1:]
+    return pa.chunked_array([rows.slice(start, stop - start) for start, stop in zip(starts, stops, strict=True)])
+
+
 class _GigatokenBatchEncoder:
     """``texts`` → their ids through gigatoken's Rust encoder, one call per text: on one thread that call is many times
     faster than ``encode_batch_fast``, and a map worker runs no Rayon pool of its own. gigatoken's tokenizer does not
@@ -298,6 +316,8 @@ class _GigatokenBatchEncoder:
         text_offsets = np.frombuffer(strings.buffers()[1], dtype=width)[
             strings.offset : strings.offset + len(strings) + 1
         ]
+        if (rows := _encode_offsets_with_eos(native, strings, text_offsets, eos_id, threads)) is not None:
+            return rows
         text = awkward.contents.ListOffsetArray(
             awkward.index.Index64(text_offsets.astype(np.int64)),
             awkward.contents.NumpyArray(
