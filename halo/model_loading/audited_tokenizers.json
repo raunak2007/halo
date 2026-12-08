@@ -1,5 +1,7 @@
 {
   "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd": {
+    "encoder_tables": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tables",
+    "encoder_tables_sha256": "d9e91777af5a55ec7fe647306883b56cbdde9fe718a56dc2ebebd88b2d5aab46",
     "eos_token": "<|im_end|>",
     "eos_token_id": 151645,
     "length": 151669,

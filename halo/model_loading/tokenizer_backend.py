@@ -372,14 +372,19 @@ class _GigatokenBatchEncoder:
 
 def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: ModuleType) -> Any | None:
     """``extension``'s gigatoken backend from the audit's rank file, if it records one and the file is the one it
-    records; with the audit's merge pairs when the extension reads them and the file is the one recorded."""
+    records; with the audit's merge pairs when the extension reads them and the file is the one recorded. With the
+    audit's encoder tables too, under the same conditions, the backend is built from them and the merge pairs, as
+    the audit checked it gives the rank file's encoder, and the rank file is not read."""
     if audited.ranks is None or audited.ranks_scheme is None:
         return None
+    config = str(Path(model_dir) / "tokenizer_config.json")
+    pairs = _audited_merge_pairs(audited, extension)
+    if pairs is not None and (tables := _audited_encoder_tables(audited, extension)) is not None:
+        return extension.BPETokenizer.from_encoder_tables(str(tables), str(pairs), config, audited.ranks_scheme)
     ranks = TOKENIZER_RANKS_DIR / audited.ranks
     if not ranks.is_file() or hashlib.sha256(ranks.read_bytes()).hexdigest() != audited.ranks_sha256:
         return None
-    config = str(Path(model_dir) / "tokenizer_config.json")
-    if (pairs := _audited_merge_pairs(audited, extension)) is not None:
+    if pairs is not None:
         return extension.BPETokenizer.from_tiktoken_model_with_pairs(
             str(ranks), str(pairs), config, audited.ranks_scheme
         )
@@ -394,6 +399,16 @@ def _audited_merge_pairs(audited: AuditedTokenizer, extension: ModuleType) -> Pa
     if not pairs.is_file() or hashlib.sha256(pairs.read_bytes()).hexdigest() != audited.merge_pairs_sha256:
         return None
     return pairs
+
+
+def _audited_encoder_tables(audited: AuditedTokenizer, extension: ModuleType) -> Path | None:
+    """The audit's encoder tables file, if it records one, ``extension`` reads it and the file is the one recorded."""
+    if audited.encoder_tables is None or not hasattr(extension.BPETokenizer, "from_encoder_tables"):
+        return None
+    tables = TOKENIZER_RANKS_DIR / audited.encoder_tables
+    if not tables.is_file() or hashlib.sha256(tables.read_bytes()).hexdigest() != audited.encoder_tables_sha256:
+        return None
+    return tables
 
 
 def build_audited_gigatoken(

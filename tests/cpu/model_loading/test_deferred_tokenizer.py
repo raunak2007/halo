@@ -572,5 +572,79 @@ def test_the_shipped_merge_pairs_are_the_shipped_rank_files(snapshot):
     assert built._merge_pairs()[: _rank_count(ranks) * 8] == pairs
 
 
+@pytest.fixture
+def tabled(snapshot, ranked, paired) -> dt.AuditedTokenizer:
+    """The paired audit with the encoder tables the patched extension writes from its rank-file build."""
+    ranks = tb.TOKENIZER_RANKS_DIR / ranked.ranks
+    pairs = tb.TOKENIZER_RANKS_DIR / paired.merge_pairs
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    config = str(snapshot / "tokenizer_config.json")
+    built = extension.BPETokenizer.from_tiktoken_model_with_pairs(str(ranks), str(pairs), config, "qwen2")
+    tables = built._encoder_tables(_rank_count(ranks))
+    (tb.TOKENIZER_RANKS_DIR / "snapshot.tables").write_bytes(tables)
+    entries = json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text())
+    entries[ranked.snapshot] |= {
+        "encoder_tables": "snapshot.tables",
+        "encoder_tables_sha256": hashlib.sha256(tables).hexdigest(),
+    }
+    dt.AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries))
+    return dt.find_audited_tokenizer(snapshot)
+
+
+@needs_patched_extension
+def test_encoder_tables_build_the_paired_encoder_without_the_rank_file(snapshot, ranked, paired, tabled):
+    ranks = tb.TOKENIZER_RANKS_DIR / ranked.ranks
+    config = str(snapshot / "tokenizer_config.json")
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    pairs = str(tb.TOKENIZER_RANKS_DIR / paired.merge_pairs)
+    rebuilt = extension.BPETokenizer.from_tiktoken_model_with_pairs(str(ranks), pairs, config, "qwen2")
+    ranks.unlink()  # the tables build never reads it
+    read = tb._audited_backend(str(snapshot), tabled, extension)
+    assert read is not None and read._seed_state_digest() == rebuilt._seed_state_digest()
+    assert read._merge_pairs() == rebuilt._merge_pairs()
+    texts = [text for text in TEXTS if text] + tabled.probes
+    assert [read.encode(t).tolist() for t in texts] == [rebuilt.encode(t).tolist() for t in texts]
+    assert tabled.matches_probe_ids([read.encode(p).tolist() for p in tabled.probes])
+    tables = str(tb.TOKENIZER_RANKS_DIR / tabled.encoder_tables)
+    assert _steps_inside(lambda: extension.BPETokenizer.from_encoder_tables(tables, pairs, config, "qwen2")) > 0
+
+
+@needs_patched_extension
+def test_encoder_tables_are_read_only_when_they_are_the_recorded_file_and_the_extension_reads_them(tabled):
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    assert tb._audited_encoder_tables(tabled, extension) == tb.TOKENIZER_RANKS_DIR / tabled.encoder_tables
+    assert tb._audited_encoder_tables(tabled, tb.gigatoken.gigatoken_rs) is None
+    edited = dataclasses.replace(tabled, encoder_tables_sha256="0" * 64)
+    assert tb._audited_encoder_tables(edited, extension) is None
+
+
+@needs_patched_extension
+def test_truncated_encoder_tables_are_refused(snapshot, paired, tabled):
+    tables = tb.TOKENIZER_RANKS_DIR / tabled.encoder_tables
+    tables.write_bytes(tables.read_bytes()[:-1])
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    pairs = str(tb.TOKENIZER_RANKS_DIR / paired.merge_pairs)
+    with pytest.raises(Exception, match="encoder tables"):
+        extension.BPETokenizer.from_encoder_tables(
+            str(tables), pairs, str(snapshot / "tokenizer_config.json"), "qwen2"
+        )
+
+
+@needs_patched_extension
+def test_the_shipped_encoder_tables_are_the_shipped_rank_files(snapshot):
+    (audited,) = (
+        dt.AuditedTokenizer(snapshot=key, **entry)
+        for key, entry in json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text()).items()
+    )
+    ranks = dt.TOKENIZER_RANKS_DIR / audited.ranks
+    pairs = dt.TOKENIZER_RANKS_DIR / audited.merge_pairs
+    tables = (dt.TOKENIZER_RANKS_DIR / audited.encoder_tables).read_bytes()
+    assert hashlib.sha256(tables).hexdigest() == audited.encoder_tables_sha256
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    config = str(snapshot / "tokenizer_config.json")
+    built = extension.BPETokenizer.from_tiktoken_model_with_pairs(str(ranks), str(pairs), config, "qwen2")
+    assert built._encoder_tables(_rank_count(ranks)) == tables
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

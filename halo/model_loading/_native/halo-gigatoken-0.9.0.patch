@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
---- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-07 22:42:32
+--- ../gigatoken-0.9.0/Cargo.lock	2026-12-07 23:07:56
++++ ./Cargo.lock	2026-12-07 23:16:47
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -10,8 +10,8 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "spm_precompiled",
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
---- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-07 22:42:32
+--- ../gigatoken-0.9.0/Cargo.toml	2026-12-07 23:07:56
++++ ./Cargo.toml	2026-12-07 23:16:47
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -21,8 +21,8 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
  parquet = { version = "59.1.0", default-features = false, features = [
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
---- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-07 22:42:32
+--- ../gigatoken-0.9.0/pyproject.toml	2026-12-07 23:07:56
++++ ./pyproject.toml	2026-12-07 23:16:47
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -42,8 +42,8 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
---- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-07 22:42:32
+--- ../gigatoken-0.9.0/src/batch.rs	2026-12-07 23:07:56
++++ ./src/batch.rs	2026-12-07 23:16:47
 @@ -612,6 +612,92 @@
      }
  }
@@ -137,13 +137,92 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// Merge per-chunk outputs into one flat id buffer and per-document row
  /// counts. The flat gather copies chunk buffers in parallel into a single
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
+diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
+--- ../gigatoken-0.9.0/src/bpe/mod.rs	2026-12-07 23:07:56
++++ ./src/bpe/mod.rs	2026-12-07 23:28:30
+@@ -159,6 +159,37 @@
+         byte_remapping: Option<&ByteRemapping>,
+         vocab_len: usize,
+     ) -> Option<Self> {
++        Self::build_from(|| merges.iter().map(|(&ab, &m)| (ab, m)), byte_remapping, vocab_len)
++    }
++
++    /// Halo patch: [`Self::build`] from merge pairs as
++    /// `Tokenizer::from_ranks_and_pairs` takes them (rank `i`'s two parts,
++    /// `(u32::MAX, u32::MAX)` for a one-byte rank), without the merges map.
++    /// Slots fill in rank order rather than map order, so a pair may sit
++    /// at another probe position; every lookup answers the same.
++    pub(crate) fn build_from_pairs(
++        pairs: &[(u32, u32)],
++        byte_remapping: Option<&ByteRemapping>,
++        vocab_len: usize,
++    ) -> Option<Self> {
++        Self::build_from(
++            || {
++                pairs
++                    .iter()
++                    .enumerate()
++                    .filter(|(_, ab)| **ab != (u32::MAX, u32::MAX))
++                    .map(|(m, &(a, b))| ((TokenId(a), TokenId(b)), TokenId(m as u32)))
++            },
++            byte_remapping,
++            vocab_len,
++        )
++    }
++
++    fn build_from<I: Iterator<Item = ((TokenId, TokenId), TokenId)>>(
++        merges: impl Fn() -> I,
++        byte_remapping: Option<&ByteRemapping>,
++        vocab_len: usize,
++    ) -> Option<Self> {
+         // Key packing needs every ID that can appear as a merge-loop symbol
+         // (byte-token IDs and merged IDs are all vocab IDs) below 2^21. The
+         // per-merge check is defensive: `merges` is caller-supplied and need
+@@ -167,10 +198,7 @@
+             return None;
+         }
+         let id_limit = 1u32 << PAIR_ID_BITS;
+-        if merges
+-            .iter()
+-            .any(|(&(a, b), &m)| a.0 >= id_limit || b.0 >= id_limit || m.0 >= id_limit)
+-        {
++        if merges().any(|((a, b), m)| a.0 >= id_limit || b.0 >= id_limit || m.0 >= id_limit) {
+             return None;
+         }
+ 
+@@ -191,11 +219,11 @@
+ 
+         // Flat level holds all merges (including the dense subset, so it is
+         // a complete map on its own) at ≤ 1/2 load.
+-        let n_slots = (merges.len().max(1) * 2).next_power_of_two().max(64);
++        let n_slots = (merges().count().max(1) * 2).next_power_of_two().max(64);
+         let shift = 64 - n_slots.trailing_zeros();
+         let mask = n_slots - 1;
+         let mut slots = vec![u64::MAX; n_slots].into_boxed_slice();
+-        for (&(a, b), &m) in merges {
++        for ((a, b), m) in merges() {
+             if (a.0 | b.0) >> dense_log2 == 0 {
+                 dense[((a.0 as usize) << dense_log2) | b.0 as usize] = m.0;
+             }
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
---- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-07 22:42:32
-@@ -344,6 +344,26 @@
+--- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2026-12-07 23:07:56
++++ ./src/bpe/pretoken_cache.rs	2026-12-07 23:17:48
+@@ -344,6 +344,38 @@
          self.len
      }
  
++    /// Halo patch: feed every slot (key, value, ext) to `hasher`, in slot
++    /// order, so equal digests mean equal tables.
++    pub(crate) fn hash_slots<H: std::hash::Hasher>(&self, hasher: &mut H) {
++        use std::hash::Hash;
++        self.slots.cap.hash(hasher);
++        for idx in 0..self.slots.cap {
++            // SAFETY: idx < cap.
++            let e = unsafe { self.slots.get(idx) };
++            (e.key, e.val, e.ext).hash(hasher);
++        }
++    }
++
 +    /// Halo patch: this table's entries in a fresh table of at least
 +    /// `min_slots` slots (sized as [`Self::with_at_least`]), rehashed as
 +    /// [`Self::grow`] does; values are copied as they are, so spilled
@@ -168,9 +247,32 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
          self.slots.cap
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
---- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-07 22:42:32
-@@ -388,17 +388,19 @@
+--- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2026-12-07 23:07:56
++++ ./src/bpe/tiktoken.rs	2026-12-07 23:28:47
+@@ -319,6 +319,22 @@
+             &mut token_arena,
+             0,
+         );
++        Self::assemble(merges, pair_ranks, ranked_merges, vocab, vocab_inv, byte_remapping, token_arena, pretoken_cache)
++    }
++
++    /// The tokenizer of finished tables, with default pipeline settings
++    /// (GPT-2 pretokenization, no added tokens, no NFC).
++    #[allow(clippy::too_many_arguments)]
++    fn assemble(
++        merges: HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher>,
++        pair_ranks: Option<Arc<PairRankTable>>,
++        ranked_merges: Option<Arc<RankedMerges>>,
++        vocab: Vec<Arc<[u8]>>,
++        vocab_inv: HashMap<Arc<[u8]>, TokenId, rustc_hash::FxBuildHasher>,
++        byte_remapping: Option<ByteRemapping>,
++        token_arena: Vec<TokenId>,
++        pretoken_cache: ShortPretokenCache,
++    ) -> Self {
+         Tokenizer {
+             merges: Arc::new(merges),
+             pair_ranks,
+@@ -388,17 +404,19 @@
              .filter(|bytes| (1..=15).contains(&bytes.len()))
              .count();
          let mut cache = ShortPretokenCache::with_at_least(n_short, min_slots);
@@ -201,7 +303,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
                  let n = Self::seed_symbols_any(
                      byte_remapping,
                      pair_ranks,
-@@ -409,6 +411,18 @@
+@@ -409,6 +427,18 @@
                      bytes,
                      &mut buf,
                  );
@@ -220,7 +322,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
                  let (val, ext) = Self::pack_val(&buf[..n], token_arena);
                  cache.insert(key, h, val, ext);
              }
-@@ -617,6 +631,62 @@
+@@ -617,6 +647,216 @@
          Ok(Self::from_tables(merges, None, vocab, byte_remapping))
      }
  
@@ -239,6 +341,78 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 +            .into_iter()
 +            .map(Into::into)
 +            .collect::<Vec<Arc<[u8]>>>();
++        let merges = Self::merges_from_pairs(&vocab, pairs)?;
++        let byte_remapping = ByteRemapping::from_byte_vocab(&vocab)?;
++        Ok(Self::from_tables(merges, None, vocab, byte_remapping))
++    }
++
++    /// Halo patch: [`Self::from_ranks_and_pairs`] for an audited vocabulary
++    /// whose short-cache seed is known ahead: every short (1..=15 byte)
++    /// rank seeds `[own id]` except the ranks of `seed_exceptions` (rank
++    /// ascending, each with its merge result), as
++    /// [`Self::seed_exceptions`] wrote them from the same tables. The
++    /// cache is then filled in vocab order exactly as
++    /// [`Self::seeded_pretoken_cache`] fills it, without running the merge
++    /// over every short rank, and the merge table, `vocab_inv` and the
++    /// seed are built side by side; the tokenizer is the one
++    /// [`Self::from_ranks_and_pairs`] builds, cache layout and arena
++    /// included, when the exceptions are the ones written from it (the
++    /// pair-rank table is filled in rank order, see
++    /// [`PairRankTable::build_from_pairs`], and answers the same).
++    pub fn from_ranks_pairs_and_seed(
++        vocab: Vec<Arc<[u8]>>,
++        pairs: &[(u32, u32)],
++        seed_exceptions: &[(u32, Vec<TokenId>)],
++    ) -> Result<Self> {
++        eyre::ensure!(
++            pairs.len() == vocab.len(),
++            "{} merge pairs for {} ranks",
++            pairs.len(),
++            vocab.len()
++        );
++        let mut last = None;
++        for (rank, symbols) in seed_exceptions {
++            eyre::ensure!(
++                last.is_none_or(|l| l < *rank) && (*rank as usize) < vocab.len(),
++                "seed exception rank {rank} is out of order or past the vocabulary"
++            );
++            let len = vocab[*rank as usize].len();
++            eyre::ensure!(
++                (1..=15).contains(&len) && (1..SHORT_MERGE_MAX).contains(&symbols.len()),
++                "seed exception rank {rank} is not a short rank's merge"
++            );
++            last = Some(*rank);
++        }
++        let byte_remapping = ByteRemapping::from_byte_vocab(&vocab)?;
++        let (merges, ((pair_ranks, vocab_inv), (token_arena, pretoken_cache))) = rayon::join(
++            || Self::merges_from_pairs(&vocab, pairs),
++            || {
++                rayon::join(
++                    || {
++                        rayon::join(
++                            || {
++                                PairRankTable::build_from_pairs(pairs, byte_remapping.as_ref(), vocab.len())
++                                    .map(Arc::new)
++                            },
++                            || -> HashMap<Arc<[u8]>, TokenId, rustc_hash::FxBuildHasher> {
++                                vocab.iter().cloned().zip((0..).map(TokenId::from)).collect()
++                            },
++                        )
++                    },
++                    || Self::known_seed_pretoken_cache(&vocab, seed_exceptions),
++                )
++            },
++        );
++        let merges = merges?;
++        Ok(Self::assemble(merges, pair_ranks, None, vocab, vocab_inv, byte_remapping, token_arena, pretoken_cache))
++    }
++
++    /// The merge table of `pairs` (see [`Self::from_ranks_and_pairs`]),
++    /// each pair checked to join two lower ids to its token's bytes.
++    fn merges_from_pairs(
++        vocab: &[Arc<[u8]>],
++        pairs: &[(u32, u32)],
++    ) -> Result<HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher>> {
 +        let mut merges: HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher> =
 +            HashMap::with_capacity_and_hasher(vocab.len(), rustc_hash::FxBuildHasher {});
 +        for (token_idx, (token_bytes, &(a, b))) in vocab.iter().zip(pairs).enumerate() {
@@ -264,8 +438,90 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 +                "merge pair ({a}, {b}) repeats"
 +            );
 +        }
-+        let byte_remapping = ByteRemapping::from_byte_vocab(&vocab)?;
-+        Ok(Self::from_tables(merges, None, vocab, byte_remapping))
++        Ok(merges)
++    }
++
++    /// [`Self::seeded_pretoken_cache`]'s table (no `ignore_merges`, no
++    /// ranked merges, no size floor) from a known seed: `[rank]` for every
++    /// short rank but those of `seed_exceptions`, which take their recorded
++    /// symbols. Inserted in vocab order with the same insert-if-absent
++    /// rule, so slots and arena come out as the merging seed leaves them.
++    fn known_seed_pretoken_cache(
++        vocab: &[Arc<[u8]>],
++        seed_exceptions: &[(u32, Vec<TokenId>)],
++    ) -> (Vec<TokenId>, ShortPretokenCache) {
++        let n_short = vocab
++            .iter()
++            .filter(|bytes| (1..=15).contains(&bytes.len()))
++            .count();
++        let mut cache = ShortPretokenCache::with_at_least(n_short, 0);
++        let mut token_arena = Vec::new();
++        let mut exceptions = seed_exceptions.iter().peekable();
++        for (rank, bytes) in vocab.iter().enumerate() {
++            if !(1..=15).contains(&bytes.len()) {
++                continue;
++            }
++            let own = [TokenId(rank as u32)];
++            let symbols: &[TokenId] = match exceptions.peek() {
++                Some((r, symbols)) if *r as usize == rank => {
++                    exceptions.next();
++                    symbols
++                }
++                _ => &own,
++            };
++            let key = pack_pretoken_key(bytes).expect("length checked <= 15");
++            let h = pretoken_key_hash(key);
++            if cache.get_or_slot(key, h).is_err() {
++                let (val, ext) = Self::pack_val(symbols, &mut token_arena);
++                cache.insert(key, h, val, ext);
++            }
++        }
++        (token_arena, cache)
++    }
++
++    /// Halo patch: the short ranks among the first `n_ranks` whose seed
++    /// (the merge result, as [`Self::seeded_pretoken_cache`] computes it
++    /// without `ignore_merges`) is not `[own id]`, rank ascending, with
++    /// that merge result: what [`Self::from_ranks_pairs_and_seed`] takes.
++    pub fn seed_exceptions(&self, n_ranks: usize) -> Vec<(u32, Vec<TokenId>)> {
++        let mut out = Vec::new();
++        let mut buf = [TokenId(0); SHORT_MERGE_MAX];
++        for (rank, bytes) in self.vocab.iter().enumerate().take(n_ranks) {
++            if !(1..=15).contains(&bytes.len()) {
++                continue;
++            }
++            let n = Self::seed_symbols_any(
++                self.byte_remapping.as_ref(),
++                self.pair_ranks.as_deref(),
++                &self.merges,
++                self.ranked_merges.as_deref(),
++                false,
++                &self.vocab_inv,
++                bytes,
++                &mut buf,
++            );
++            if buf[..n] != [TokenId(rank as u32)] {
++                out.push((rank as u32, buf[..n].to_vec()));
++            }
++        }
++        out
++    }
++
++    /// Halo patch: the pair-rank table's answer for `(a, b)` (`None` without
++    /// one), to check two builds' tables against each other.
++    #[doc(hidden)]
++    pub fn pair_rank(&self, a: u32, b: u32) -> Option<u32> {
++        self.pair_ranks.as_ref().map(|t| t.rank(TokenId(a), TokenId(b)))
++    }
++
++    /// Halo patch: a digest of the short cache's slots and the token arena,
++    /// to check that two builds leave the same seed-level state.
++    pub fn seed_state_digest(&self) -> u64 {
++        use std::hash::{Hash, Hasher};
++        let mut hasher = rustc_hash::FxHasher::default();
++        self.pretoken_cache.hash_slots(&mut hasher);
++        token_ids_as_u32s(&self.token_arena).hash(&mut hasher);
++        hasher.finish()
 +    }
 +
 +    /// Halo patch: each token's merge pair, as [`Self::from_ranks_and_pairs`]
@@ -283,7 +539,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
      /// Create a new tokenizer sharing the same model data but with a
      /// freshly seeded cache (no encoded pretokens beyond the vocab seed).
      /// Useful for per-thread encoding in parallel.
-@@ -651,18 +721,31 @@
+@@ -651,18 +891,31 @@
              .next_power_of_two();
          let arena_cap = (expected_bytes / 256).min(1 << 24);
          let long_cap = (expected_bytes / 8192).min(1 << 20);
@@ -328,8 +584,8 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // byte string (merge result, or own ID under `ignore_merges`);
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
---- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-07 22:42:32
+--- ../gigatoken-0.9.0/src/lib.rs	2026-12-07 23:07:56
++++ ./src/lib.rs	2026-12-07 23:18:22
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -346,7 +602,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
          model_path: PathBuf,
          config_path: PathBuf,
          pretokenizer: &str,
-@@ -86,13 +88,49 @@
+@@ -86,13 +88,82 @@
                   gpt2, gpt4, qwen2, qwen35, olmo3, deepseek_v3, o200k, nemotron, kimi"
              ))
          })?;
@@ -382,6 +638,39 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +        })
 +    }
 +
++    /// Halo patch: from_tiktoken_model_with_pairs with the rank file's tokens and the short-cache seed read from an
++    /// encoder tables file (as _encoder_tables writes it) in place of the rank file; built with the GIL released.
++    #[staticmethod]
++    fn from_encoder_tables(
++        py: Python<'_>,
++        tables_path: PathBuf,
++        pairs_path: PathBuf,
++        config_path: PathBuf,
++        pretokenizer: &str,
++    ) -> PyResult<Self> {
++        let scheme = pretokenize::PretokenizerType::from_name(pretokenizer).ok_or_else(|| {
++            pyo3::exceptions::PyValueError::new_err(format!("unknown pretokenizer scheme {pretokenizer:?}"))
++        })?;
++        let tokenizer = py.detach(|| {
++            load_tokenizer::tiktoken::load_tiktoken_tables_with_pairs(&tables_path, &pairs_path, &config_path, scheme)
++        })?;
++        Ok(Self {
++            tokenizer,
++            workers: WorkerPool::new(),
++        })
++    }
++
++    /// Halo patch: the encoder tables file of the first `n_ranks` ranks, which from_encoder_tables reads.
++    fn _encoder_tables<'py>(&self, py: Python<'py>, n_ranks: usize) -> PyResult<Bound<'py, PyBytes>> {
++        let out = load_tokenizer::tiktoken::encoder_tables(&self.tokenizer, n_ranks)?;
++        Ok(PyBytes::new(py, &out))
++    }
++
++    /// Halo patch: a digest of the short cache and its arena; two builds with equal digests seed the same state.
++    fn _seed_state_digest(&self) -> u64 {
++        self.tokenizer.seed_state_digest()
++    }
++
 +    /// Halo patch: each rank's merge pair as little-endian u32 pairs, the file from_tiktoken_model_with_pairs reads.
 +    fn _merge_pairs<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
 +        let pairs = self.tokenizer.merge_pairs();
@@ -397,7 +686,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      fn from_hf(path: PathBuf) -> PyResult<Self> {
          Ok(Self {
              tokenizer: load_tokenizer::hf::load_hf_bpe(&path)?,
-@@ -146,6 +184,32 @@
+@@ -146,6 +217,32 @@
          })
      }
  
@@ -430,7 +719,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      /// encode_batch returned as plain Python lists (one list of ints per
      /// document), assembled in Rust for callers that need lists — same
      /// inputs and `parallel` keyword as encode_batch, which would otherwise
-@@ -529,8 +593,55 @@
+@@ -529,8 +626,55 @@
  // Module registration
  // ---------------------------------------------------------------------------
  
@@ -487,7 +776,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add("SpecialTokenFound", py.get_type::<SpecialTokenFound>())?;
      m.add_function(wrap_pyfunction!(train_bpe, m)?)?;
      m.add_class::<FileSource>()?;
-@@ -547,6 +658,7 @@
+@@ -547,6 +691,7 @@
      m.add_function(wrap_pyfunction!(pretokenizer, m)?)?;
      m.add_function(wrap_pyfunction!(pretokenized_counts, m)?)?;
      m.add_function(wrap_pyfunction!(load_hf_json, m)?)?;
@@ -496,9 +785,9 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::looks_like_repo_id, m)?)?;
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
---- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 22:42:32
-@@ -63,8 +63,42 @@
+--- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2026-12-07 23:07:56
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 23:28:30
+@@ -63,8 +63,143 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
      let rank_vocab = load_tiktoken_ranks(model_path)?;
@@ -518,10 +807,18 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
 +    pretokenizer: PretokenizerType,
 +) -> Result<Tokenizer> {
 +    let rank_vocab = load_tiktoken_ranks(model_path)?;
-+    let pairs_path = pairs_path.as_ref();
++    let pairs = read_pairs(pairs_path.as_ref())?;
++    let tokenizer = Tokenizer::from_ranks_and_pairs(rank_vocab, &pairs)?;
++    finish_tiktoken_model(tokenizer, config_path, pretokenizer)
++}
++
++/// Halo patch: magic of an encoder tables file (see [`encoder_tables`]).
++const TABLES_MAGIC: &[u8; 8] = b"HALOTBL1";
++
++fn read_pairs(pairs_path: &Path) -> Result<Vec<(u32, u32)>> {
 +    let raw = std::fs::read(pairs_path).with_context(|| format!("Failed to read {}", pairs_path.display()))?;
 +    ensure!(raw.len() % 8 == 0, "{} is not whole u32 pairs", pairs_path.display());
-+    let pairs: Vec<(u32, u32)> = raw
++    Ok(raw
 +        .chunks_exact(8)
 +        .map(|c| {
 +            (
@@ -529,8 +826,101 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
 +                u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
 +            )
 +        })
-+        .collect();
-+    let tokenizer = Tokenizer::from_ranks_and_pairs(rank_vocab, &pairs)?;
++        .collect())
++}
++
++/// Halo patch: the encoder tables file of `tokenizer`'s first `n_ranks`
++/// ranks, all little-endian: `HALOTBL1`, u32 rank count `n`, u32 seed
++/// exception count `e`, `n + 1` u32 byte offsets, the ranks' bytes, then
++/// `e` seed exceptions (u32 rank, u32 count, that many u32 ids; see
++/// [`Tokenizer::seed_exceptions`]). It holds the rank file's tokens decoded
++/// and what the short-cache seed is, so [`load_tiktoken_tables_with_pairs`]
++/// neither decodes base64 nor runs the merge over each short rank.
++pub fn encoder_tables(tokenizer: &Tokenizer, n_ranks: usize) -> Result<Vec<u8>> {
++    let entries: Vec<(u32, &[u8])> = tokenizer.vocab_entries().take(n_ranks).collect();
++    ensure!(
++        entries.len() == n_ranks && entries.iter().enumerate().all(|(i, (id, _))| *id as usize == i),
++        "the first {n_ranks} ids are not all ranks"
++    );
++    let exceptions = tokenizer.seed_exceptions(n_ranks);
++    let mut out = Vec::new();
++    out.extend_from_slice(TABLES_MAGIC);
++    out.extend_from_slice(&(n_ranks as u32).to_le_bytes());
++    out.extend_from_slice(&(exceptions.len() as u32).to_le_bytes());
++    let mut offset = 0u32;
++    out.extend_from_slice(&offset.to_le_bytes());
++    for (_, bytes) in &entries {
++        offset += bytes.len() as u32;
++        out.extend_from_slice(&offset.to_le_bytes());
++    }
++    for (_, bytes) in &entries {
++        out.extend_from_slice(bytes);
++    }
++    for (rank, symbols) in &exceptions {
++        out.extend_from_slice(&rank.to_le_bytes());
++        out.extend_from_slice(&(symbols.len() as u32).to_le_bytes());
++        for t in symbols {
++            out.extend_from_slice(&t.0.to_le_bytes());
++        }
++    }
++    Ok(out)
++}
++
++/// Halo patch: [`load_tiktoken_model_with_pairs`] from an encoder tables
++/// file (see [`encoder_tables`]) in place of the rank file: the same
++/// tokenizer, built without decoding base64 or merging each short rank.
++pub fn load_tiktoken_tables_with_pairs(
++    tables_path: impl AsRef<Path>,
++    pairs_path: impl AsRef<Path>,
++    config_path: impl AsRef<Path>,
++    pretokenizer: PretokenizerType,
++) -> Result<Tokenizer> {
++    use crate::token::TokenId;
++    use std::sync::Arc;
++    let tables_path = tables_path.as_ref();
++    let raw = std::fs::read(tables_path).with_context(|| format!("Failed to read {}", tables_path.display()))?;
++    let bad = || eyre::eyre!("{} is not an encoder tables file", tables_path.display());
++    let word = |at: usize| -> Result<u32> {
++        let b = raw.get(at..at + 4).ok_or_else(bad)?;
++        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
++    };
++    ensure!(raw.get(..8) == Some(TABLES_MAGIC.as_slice()), bad());
++    let n = word(8)? as usize;
++    let n_exceptions = word(12)? as usize;
++    let offsets_at = 16;
++    let bytes_at = offsets_at + (n + 1) * 4;
++    let offsets = raw.get(offsets_at..bytes_at).ok_or_else(bad)?;
++    let offset = |i: usize| u32::from_le_bytes(offsets[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
++    ensure!(offset(0) == 0, bad());
++    let total = offset(n);
++    let bytes = raw.get(bytes_at..bytes_at + total).ok_or_else(bad)?;
++    let mut start = 0;
++    for i in 1..=n {
++        let end = offset(i);
++        ensure!(start <= end && end <= total, bad());
++        start = end;
++    }
++    let vocab: Vec<Arc<[u8]>> = {
++        use rayon::prelude::*;
++        (0..n)
++            .into_par_iter()
++            .with_min_len(8192)
++            .map(|i| Arc::from(&bytes[offset(i)..offset(i + 1)]))
++            .collect()
++    };
++    let mut at = bytes_at + total;
++    let mut exceptions = Vec::with_capacity(n_exceptions);
++    for _ in 0..n_exceptions {
++        let rank = word(at)?;
++        let count = word(at + 4)? as usize;
++        ensure!(count <= 16, bad());
++        let symbols = (0..count).map(|k| word(at + 8 + 4 * k).map(TokenId)).collect::<Result<Vec<_>>>()?;
++        exceptions.push((rank, symbols));
++        at += 8 + 4 * count;
++    }
++    ensure!(at == raw.len(), bad());
++    let pairs = read_pairs(pairs_path.as_ref())?;
++    let tokenizer = Tokenizer::from_ranks_pairs_and_seed(vocab, &pairs, &exceptions)?;
 +    finish_tiktoken_model(tokenizer, config_path, pretokenizer)
 +}
 +
@@ -545,7 +935,7 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      let config: TokenizerConfigJson = sonic_rs::from_slice(
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-07 22:42:32
++++ ./src/parquet_pages.rs	2026-12-07 23:16:47
 @@ -0,0 +1,398 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take

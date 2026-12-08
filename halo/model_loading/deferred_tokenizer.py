@@ -48,6 +48,11 @@ class AuditedTokenizer:
     # place of rebuilding it from the ranks; None, or an extension without it, rebuilds it.
     merge_pairs: str | None = None
     merge_pairs_sha256: str | None = None
+    # The rank file's tokens decoded with the short-cache seed they give, under TOKENIZER_RANKS_DIR: with the merge
+    # pairs, Halo's gigatoken extension builds the same encoder from it without reading the rank file; None, or an
+    # extension without it, reads the rank file.
+    encoder_tables: str | None = None
+    encoder_tables_sha256: str | None = None
 
     def matches_probe_ids(self, ids: list[list[int]] | None) -> bool:
         """Whether ``ids`` are the recorded tokenizer's ids of ``probes``, one list per probe."""

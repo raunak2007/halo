@@ -8,6 +8,9 @@ files given. The entry records the facts a raw-text bake reads and the tokenizer
 that pretokenizer scheme, in about half the time of its tokenizer.json; it is recorded only if it gives the same ids.
 Where Halo's gigatoken extension loads, each rank's merge pair is written beside it, which that extension reads in
 place of rebuilding the merge table; it is recorded only if its encoder gives the rank file's ids on every text.
+Where that extension reads them, the rank file's decoded tokens and the short-cache seed they give are written beside
+it as encoder tables, which with the merge pairs build the same encoder without reading the rank file; they are
+recorded only if that encoder has the paired build's seed state and gives the rank file's ids on every text.
 
 Usage:
     python scripts/before_training/audit_tokenizer.py <snapshot dir> --texts <file.parquet> [...] [--column text]
@@ -84,6 +87,16 @@ def main() -> None:
                 "merge_pairs": pairs_name,
                 "merge_pairs_sha256": hashlib.sha256(pairs).hexdigest(),
             }
+            tables = _encoder_tables(
+                TOKENIZER_RANKS_DIR / name, TOKENIZER_RANKS_DIR / pairs_name, config, args.ranks_scheme, ranked, texts
+            )
+            if tables is not None:
+                tables_name = f"{snapshot_digest}.tables"
+                (TOKENIZER_RANKS_DIR / tables_name).write_bytes(tables)
+                entry[snapshot_digest] |= {
+                    "encoder_tables": tables_name,
+                    "encoder_tables_sha256": hashlib.sha256(tables).hexdigest(),
+                }
     entries.update(entry)
     AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
     print(f"audited {args.snapshot} on {len(texts)} texts: {next(iter(entry))}")
@@ -105,6 +118,28 @@ def _merge_pairs(ranks: Path, config: str, scheme: str, ranked, texts: list[str]
         if paired.encode(text).tolist() != ranked.encode(text).tolist():
             raise SystemExit(f"the merge pairs diverge from the rank file on {text[:80]!r}")
     return pairs
+
+
+def _encoder_tables(ranks: Path, pairs: Path, config: str, scheme: str, ranked, texts: list[str]) -> bytes | None:
+    """The rank file's tokens and short-cache seed as Halo's gigatoken extension writes them, if it reads them,
+    checked to build an encoder with the paired build's seed state and merge pairs that gives ``ranked``'s ids on
+    every text; None without such an extension."""
+    extension = load_patched_gigatoken(version("gigatoken"))
+    if extension is None or not hasattr(extension.BPETokenizer, "from_encoder_tables"):
+        return None
+    count = sum(1 for line in ranks.read_bytes().splitlines() if line.strip())
+    paired = extension.BPETokenizer.from_tiktoken_model_with_pairs(str(ranks), str(pairs), config, scheme)
+    tables = paired._encoder_tables(count)
+    with tempfile.NamedTemporaryFile(suffix=".tables") as staged:
+        staged.write(tables)
+        staged.flush()
+        built = extension.BPETokenizer.from_encoder_tables(staged.name, str(pairs), config, scheme)
+    if built._seed_state_digest() != paired._seed_state_digest() or built._merge_pairs() != paired._merge_pairs():
+        raise SystemExit("the encoder tables build another seed state or merge table than the rank file")
+    for text in texts:
+        if built.encode(text).tolist() != ranked.encode(text).tolist():
+            raise SystemExit(f"the encoder tables diverge from the rank file on {text[:80]!r}")
+    return tables
 
 
 if __name__ == "__main__":

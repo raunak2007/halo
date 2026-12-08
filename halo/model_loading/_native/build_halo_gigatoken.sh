@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Rebuild halo_gigatoken_rs.abi3.so: the gigatoken 0.9.0 sdist with halo-gigatoken-0.9.0.patch applied (the rank-file
 # build releases the GIL; the module is renamed so it loads beside the installed gigatoken; it adds the int64 ids+EOS
-# pass, the page decode, the seeded-cache copy, the merge-table build and the parallel seed merges). Run inside the Halo image,
-# whose glibc the build then links against: bash halo/model_loading/_native/build_halo_gigatoken.sh
+# pass, the page decode, the seeded-cache copy, the merge-table build, the parallel seed merges and the build from
+# encoder tables). Run inside the Halo image, whose glibc the build then links against:
+# bash halo/model_loading/_native/build_halo_gigatoken.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 toolchain=nightly-2026-07-21
