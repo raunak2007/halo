@@ -4,10 +4,12 @@ and loads it for any other use; a snapshot, library or encoder off the audit loa
 import dataclasses
 import hashlib
 import json
+import os
 import shutil
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -202,6 +204,7 @@ def test_a_rank_file_other_than_the_recorded_one_is_not_used(snapshot, ranked, d
 
 def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited, tmp_path, monkeypatch):
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(loading, "_WINDOWED_COLUMN_BYTES", 0)  # the text column decodes over a mapping of the file
     texts = ["Hello world.", "", "Second doc, with numbers 12345.", "Ünïcodé — 🚀"] * 50
     parquet_file = tmp_path / "texts.parquet"
     pq.write_table(pa.table({"text": texts}), parquet_file)
@@ -211,6 +214,7 @@ def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited
     dataset = load_local_parquet(str(parquet_file))["train"]
     started = early_text_encode.offered_encodes["text"]
     assert started._thread is not None, "the load did not start the encode"
+    mappings = [weakref.ref(held) for held in started._held]
     assert dataset.cache_files == [] and not list((tmp_path / "cache").glob("halo-parquet-*")), (
         "a cache file was written"
     )
@@ -226,8 +230,30 @@ def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited
     rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
     assert taken and taken[0] is not None, "the bake did not take the early encode"
     assert "text" not in early_text_encode.offered_encodes
+    if (os.cpu_count() or 1) > 1:  # one CPU decodes the whole group, over no mapping
+        assert mappings, "the encode held no file mapping"
+    assert all(mapping() is None for mapping in mappings), "the take kept the file mapped"
     loaded = AutoTokenizer.from_pretrained(snapshot)
     assert rows["input_ids"] == [ids + [loaded.eos_token_id] for ids in loaded([t for t in texts if t])["input_ids"]]
+
+
+@pytest.mark.parametrize("overrides", [{}, {"pack_sequences": False}], ids=["declined-take", "not-taken"])
+def test_a_bake_that_does_not_take_the_early_encode_releases_its_mapping(snapshot, tmp_path, monkeypatch, overrides):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(loading, "_WINDOWED_COLUMN_BYTES", 0)
+    texts = ["Hello world.", "", "Second doc, with numbers 12345."] * 50
+    parquet_file = tmp_path / "texts.parquet"
+    pq.write_table(pa.table({"text": texts}), parquet_file)
+    rows = pa.chunked_array([pa.array([[0]] * len(texts))])
+    encode = early_text_encode.EarlyTextEncode("text", object, 0, lambda _: rows)  # an encoder no bake holds
+    early_text_encode.offer_early_text_encode(encode)
+    dataset = load_local_parquet(str(parquet_file))["train"]
+    mappings = [weakref.ref(held) for held in encode._held]
+    if (os.cpu_count() or 1) > 1:
+        assert mappings, "the encode held no file mapping"
+    config = _config(snapshot, **overrides)
+    tokenize_dataset(dataset, AutoTokenizer.from_pretrained(snapshot), config, "train")
+    assert all(mapping() is None for mapping in mappings), "the bake left the file mapped"
 
 
 def _count_decodes(monkeypatch) -> list[str]:
@@ -235,9 +261,9 @@ def _count_decodes(monkeypatch) -> list[str]:
     calls: list[str] = []
     read = loading._read_row_group
 
-    def counted(path, parquet, index, reserve=0):
+    def counted(path, parquet, index, reserve=0, hold=None):
         calls.append("prefetch" if reserve else "load")
-        return read(path, parquet, index, reserve)
+        return read(path, parquet, index, reserve, hold)
 
     monkeypatch.setattr(loading, "_read_row_group", counted)
     return calls

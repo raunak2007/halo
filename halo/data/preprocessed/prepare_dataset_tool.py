@@ -38,7 +38,7 @@ from halo.model_loading.deferred_tokenizer import (
     find_audited_tokenizer,
     sole_installed_audit,
 )
-from halo.model_loading.early_text_encode import EarlyTextEncode, offer_early_text_encode, take_early_text_encode
+from halo.model_loading.early_text_encode import EarlyTextEncode, offer_early_text_encode, withdraw_early_text_encode
 from halo.model_loading.gigatoken_process import kept_strings, start_gigatoken_process
 from halo.model_loading.glibc_heap import pad_glibc_heap, restore_glibc_heap
 from halo.model_loading.tokenizer_backend import (
@@ -124,7 +124,7 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
 def _load_unaudited_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
     """A text bake's tokenizer from a snapshot with no usable audit: loaded, a gigatoken process building beside it.
     An early encode offered for an audit the snapshot turned out not to have is withdrawn."""
-    take_early_text_encode(config.text_field)
+    withdraw_early_text_encode(config.text_field)
     start_gigatoken_process(config.model_name_or_path, config.text_field)
     tokenizer = _load_hf_tokenizer(config)
     send_gigatoken_probes(tokenizer)

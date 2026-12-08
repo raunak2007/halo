@@ -38,6 +38,7 @@ from halo.data.vlm_render import (
 )
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
 from halo.model_loading.deferred_tokenizer import DeferredTokenizer, resolve_deferred_tokenizer
+from halo.model_loading.early_text_encode import release_early_text_encode_holds
 from halo.model_loading.glibc_heap import restore_glibc_heap
 from halo.model_loading.model_preparation import find_generation_config
 from halo.model_loading.tokenizer_backend import (
@@ -305,18 +306,21 @@ def tokenize_dataset(
     map_kwargs = {"remove_columns": list(dataset.column_names), **_map_kwargs(config)}
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
     tokenized = None
-    if type(tokenizer) is DeferredTokenizer:
-        tokenized = _deferred_text_bake(dataset, tokenizer, config, desc, map_kwargs)
-        if tokenized is None:
-            tokenizer = resolve_deferred_tokenizer(tokenizer)
-    reject_unrendered_reasoning_effort(tokenizer, config.reasoning_effort_field)
-    tokenizer = resolve_tokenizer_backend(tokenizer, config.tokenizer_backend)
-    if config.mode != "text" and eos_token_ids is None:
-        eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
+    try:
+        if type(tokenizer) is DeferredTokenizer:
+            tokenized = _deferred_text_bake(dataset, tokenizer, config, desc, map_kwargs)
+            if tokenized is None:
+                tokenizer = resolve_deferred_tokenizer(tokenizer)
+        reject_unrendered_reasoning_effort(tokenizer, config.reasoning_effort_field)
+        tokenizer = resolve_tokenizer_backend(tokenizer, config.tokenizer_backend)
+        if config.mode != "text" and eos_token_ids is None:
+            eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
 
-    if tokenized is None:
-        processor = _row_processor(config, tokenizer, eos_token_ids)
-        tokenized = _native_text_bake(dataset, processor, config, desc, map_kwargs)
+        if tokenized is None:
+            processor = _row_processor(config, tokenizer, eos_token_ids)
+            tokenized = _native_text_bake(dataset, processor, config, desc, map_kwargs)
+    finally:
+        release_early_text_encode_holds()  # an early encode the native bakes did not take keeps no file mapped
     if tokenized is None:
         tokenized = coordinated_map(
             dataset, processor, desc=desc, num_proc=resolve_map_num_proc(config.num_proc), **map_kwargs

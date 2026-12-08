@@ -73,10 +73,13 @@ _UNDECLARED = object()
 _WINDOWED_COLUMN_BYTES = 32 << 20
 
 
-def _read_row_group(path: str, parquet: pq.ParquetFile, index: int, reserve: int = 0) -> pa.Table:
+def _read_row_group(
+    path: str, parquet: pq.ParquetFile, index: int, reserve: int = 0, hold: list[pa.Buffer] | None = None
+) -> pa.Table:
     """Row group ``index`` as ``read_row_group`` gives it, its large flat string columns decoded in page windows on
     several threads (pyarrow decodes one column chunk on one thread), the rest the ordinary way; at least ``reserve``
-    CPUs are left to native builds."""
+    CPUs are left to native builds. The file mapping the windows read is appended to ``hold``, where given, for the
+    caller to unmap later: unmapping a large file takes milliseconds the decode's consumer would wait."""
     threads = max(1, min(available_cpu_count(), os.cpu_count() or 1) - max(reserve, get_running_native_builds()))
     group = parquet.metadata.row_group(index)
     leaves = {group.column(leaf).path_in_schema: leaf for leaf in range(group.num_columns)}
@@ -110,6 +113,8 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int, reserve: int
                     windowed[field.name] = read_string_column_in_windows(source, parquet, index, leaf, threads)
                 except ValueError as error:
                     logger.debug(f"{path}: column {field.name} read whole ({error})")
+            if hold is not None and windowed:
+                hold.append(source)
     if not windowed:
         if others is not None:
             others.result()  # its thread finishes before the whole group is read again
@@ -126,8 +131,9 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int, reserve: int
 
 
 # Decodes of a local Parquet file's one row group started ahead of its load, by the file's real path, each with the
-# file's identity (path, size, modification time) when it started: see prefetch_local_parquet.
-_prefetched: dict[str, tuple[str, Future[pa.Table | None]]] = {}
+# file's identity (path, size, modification time) when it started, and the file mapping it holds for an early encode:
+# see prefetch_local_parquet.
+_prefetched: dict[str, tuple[str, Future[tuple[pa.Table, list[pa.Buffer]] | None]]] = {}
 
 
 def _parquet_identity(path: str) -> str:
@@ -143,18 +149,25 @@ def prefetch_local_parquet(path: str) -> None:
         return
     identity = _parquet_identity(path)
 
-    def decode() -> pa.Table | None:
+    def decode() -> tuple[pa.Table, list[pa.Buffer]] | None:
         parquet = pq.ParquetFile(path)
-        return _read_row_group(path, parquet, 0, reserve=1) if parquet.num_row_groups == 1 else None
+        if parquet.num_row_groups != 1:
+            return None
+        hold: list[pa.Buffer] = []
+        group = _read_row_group(path, parquet, 0, reserve=1, hold=hold)
+        if not wants_early_text_encode(parquet.schema_arrow):
+            hold.clear()  # no encode will start on it: unmapped here
+        return group, hold
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-prefetch")
     _prefetched[os.path.realpath(path)] = (identity, pool.submit(decode))
     pool.shutdown(wait=False)
 
 
-def _take_prefetched(path: str, identity: str) -> pa.Table | None:
-    """The prefetched decode of ``path``, waited for, if the file had ``identity`` when it started; ``None`` if none
-    was started, the file changed since or the decode failed. Either way the prefetch is dropped."""
+def _take_prefetched(path: str, identity: str) -> tuple[pa.Table, list[pa.Buffer]] | None:
+    """The prefetched decode of ``path`` and the file mapping it holds, waited for, if the file had ``identity`` when
+    it started; ``None`` if none was started, the file changed since or the decode failed. Either way the prefetch is
+    dropped."""
     started, future = _prefetched.pop(os.path.realpath(path), (None, None))
     if future is None or started != identity:
         return None
@@ -172,10 +185,13 @@ def _load_for_early_encode(path: str, cache_file: str, identity: str) -> Dataset
     parquet = pq.ParquetFile(path)
     if parquet.num_row_groups != 1 or not wants_early_text_encode(parquet.schema_arrow):
         return None
-    group = _take_prefetched(path, identity)
+    group, hold = _take_prefetched(path, identity) or (None, [])
     if group is None or group.schema != parquet.schema_arrow:
-        group = _read_row_group(path, parquet, 0)
-    start_early_text_encodes(None, group)
+        hold = []
+        group = _read_row_group(path, parquet, 0, hold=hold)
+    # The file stays mapped until the bake takes the encode: unmapping it now would delay the encode's start.
+    start_early_text_encodes(None, group, hold)
+    hold.clear()
     dataset = Dataset(InMemoryTable(group), fingerprint=hashlib.sha256(cache_file.encode()).hexdigest()[:16])
     # The key rank_stable_dataset_id gives a dataset read from cache_file, so caches derived from it are named alike.
     stamp_cache_key(dataset, hashlib.md5(cache_file.encode()).hexdigest()[:16])

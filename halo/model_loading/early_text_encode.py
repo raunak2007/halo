@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pyarrow as pa
@@ -35,14 +35,18 @@ class EarlyTextEncode:
         # Held for a column kept in memory, so its buffers cannot be freed and their addresses reused before the take.
         self._column: pa.ChunkedArray | None = None
         self._rows: pa.ChunkedArray | None = None
+        self._held: tuple[object, ...] = ()
 
-    def start(self, source: str | None, column: pa.ChunkedArray) -> None:
+    def start(self, source: str | None, column: pa.ChunkedArray, hold: Sequence[object] = ()) -> None:
         """Encode ``column`` on a thread: it is about to be written as column ``text_field`` of the Arrow file
-        ``source``, or, where ``source`` is None, kept in memory as that column of the loaded table."""
+        ``source``, or, where ``source`` is None, kept in memory as that column of the loaded table. ``hold`` is kept
+        alive until the take or :meth:`release`: a file mapping the column was decoded from, whose unmapping would
+        otherwise delay the encode's start."""
         if self._thread is not None:
             return
         self._source, self._digest = source, column_digest(column)
         self._column = column if source is None else None
+        self._held = tuple(hold)
         self._thread = threading.Thread(target=self._run, args=(column,), name="halo-early-text-encode", daemon=True)
         self._thread.start()
 
@@ -55,15 +59,22 @@ class EarlyTextEncode:
     def take(self, source: str | None, column: pa.ChunkedArray, native: Any, eos_id: int) -> pa.ChunkedArray | None:
         """The rows of ``column``, column ``text_field`` of the Arrow file ``source`` (None for a table in memory), if
         this encode was made with ``native`` and ``eos_id`` and started on that column of that file, or on these very
-        buffers; ``None`` otherwise."""
-        if self._thread is None or eos_id != self.eos_id or native is not self.native():
-            return None
-        self._thread.join()
-        if source != self._source or column_digest(column) != self._digest:
-            return None
-        if self._source is None and not _same_buffers(column, self._column):
-            return None
-        return self._rows
+        buffers; ``None`` otherwise. What ``start`` was given to hold is released either way."""
+        try:
+            if self._thread is None or eos_id != self.eos_id or native is not self.native():
+                return None
+            self._thread.join()
+            if source != self._source or column_digest(column) != self._digest:
+                return None
+            if self._source is None and not _same_buffers(column, self._column):
+                return None
+            return self._rows
+        finally:
+            self.release()
+
+    def release(self) -> None:
+        """Drop what ``start`` was given to hold."""
+        self._held = ()
 
 
 def _same_buffers(column: pa.ChunkedArray, started: pa.ChunkedArray | None) -> bool:
@@ -96,14 +107,26 @@ def offer_early_text_encode(encode: EarlyTextEncode) -> None:
     offered_encodes[encode.text_field] = encode
 
 
-def start_early_text_encodes(source: str | None, table: pa.Table) -> None:
+def start_early_text_encodes(source: str | None, table: pa.Table, hold: Sequence[object] = ()) -> None:
     """Start each offered encode whose column ``table``, the whole content of the Arrow file ``source`` (None for a
-    table the load keeps in memory), holds."""
+    table the load keeps in memory), holds; each started encode holds ``hold`` until its take."""
     for field, encode in offered_encodes.items():
         if field in table.column_names and pa.types.is_string(table.schema.field(field).type):
-            encode.start(source, table.column(field))
+            encode.start(source, table.column(field), hold)
 
 
 def take_early_text_encode(field: str) -> EarlyTextEncode | None:
     """The encode offered for column ``field``, no longer offered; ``None`` if there is none."""
     return offered_encodes.pop(field, None)
+
+
+def withdraw_early_text_encode(field: str) -> None:
+    """Stop offering the encode for column ``field``, if any, and release what it holds."""
+    if (encode := offered_encodes.pop(field, None)) is not None:
+        encode.release()
+
+
+def release_early_text_encode_holds() -> None:
+    """Release what every encode still offered holds: a bake that did not take its encode keeps no file mapped."""
+    for encode in offered_encodes.values():
+        encode.release()
