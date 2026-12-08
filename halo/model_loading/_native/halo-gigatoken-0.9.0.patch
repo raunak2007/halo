@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
---- ../gigatoken-0.9.0/Cargo.lock	2026-12-07 23:07:56
-+++ ./Cargo.lock	2026-12-07 23:16:47
+--- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
++++ ./Cargo.lock	2026-12-08 03:46:54
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -10,8 +10,8 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "spm_precompiled",
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
---- ../gigatoken-0.9.0/Cargo.toml	2026-12-07 23:07:56
-+++ ./Cargo.toml	2026-12-07 23:16:47
+--- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
++++ ./Cargo.toml	2026-12-08 03:46:54
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -21,8 +21,8 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
  parquet = { version = "59.1.0", default-features = false, features = [
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
---- ../gigatoken-0.9.0/pyproject.toml	2026-12-07 23:07:56
-+++ ./pyproject.toml	2026-12-07 23:16:47
+--- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
++++ ./pyproject.toml	2026-12-08 03:46:54
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -42,9 +42,9 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
---- ../gigatoken-0.9.0/src/batch.rs	2026-12-07 23:07:56
-+++ ./src/batch.rs	2026-12-07 23:16:47
-@@ -612,6 +612,92 @@
+--- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
++++ ./src/batch.rs	2026-12-08 03:48:51
+@@ -612,6 +612,198 @@
      }
  }
  
@@ -60,74 +60,180 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 +    docs: &[&[u8]],
 +    eos: i64,
 +) -> Option<(Vec<i64>, Vec<i32>)> {
-+    use rayon::prelude::*;
 +    let total_bytes: usize = docs.iter().map(|d| d.len()).sum();
 +    let added = proto.added_token_split_blockers();
 +    let chunks = build_doc_chunks(docs, total_bytes, chunk_target_bytes(total_bytes), &added, lpt_from_env());
 +    let share = total_bytes / rayon::current_num_threads().max(1);
 +    let encode = |c: &EncodeChunk| workers.with_worker(proto, share, |tok| encode_chunk(tok, c));
-+    let outs: Vec<ChunkTokens> = if chunks.len() <= 1 {
-+        chunks.iter().map(encode).collect()
-+    } else {
-+        let next = AtomicUsize::new(0);
-+        let slots: Vec<OnceLock<ChunkTokens>> = (0..chunks.len()).map(|_| OnceLock::new()).collect();
-+        rayon::scope(|s| {
-+            for _ in 0..rayon::current_num_threads().min(chunks.len()) {
-+                s.spawn(|_| {
-+                    loop {
-+                        let i = next.fetch_add(1, Ordering::Relaxed);
-+                        let Some(chunk) = chunks.get(i) else { break };
-+                        // Each index is claimed exactly once.
-+                        let _ = slots[i].set(encode(chunk));
-+                    }
-+                });
++    // Whether chunk i's last row is continued by chunk i + 1 (a document split
++    // across chunks), so it takes no EOS of its own.
++    let continued: Vec<bool> = (0..chunks.len())
++        .map(|i| matches!(chunks.get(i + 1), Some(EncodeChunk::Fragment { first: false, .. })))
++        .collect();
++    if chunks.len() <= 1 {
++        let outs: Vec<ChunkTokens> = chunks.iter().map(encode).collect();
++        return widen_with_eos(outs, &continued, eos);
++    }
++    // The output, reserved at a bound it cannot pass (a token covers at least
++    // one byte, and each document takes one EOS) and written while the encode
++    // runs: a worker that finishes a chunk gives every chunk of the finished
++    // prefix its range under a lock and writes those ranges outside it, while
++    // their ids are still in cache. Untouched pages of the reservation cost
++    // nothing. Run after the encode instead, the write was a serial tail of
++    // its own; it remains the fallback.
++    let bound = total_bytes + docs.len();
++    let mut values: Vec<i64> = Vec::new();
++    if bound > i32::MAX as usize || values.try_reserve_exact(bound).is_err() {
++        let outs = encode_all(&chunks, &encode);
++        return widen_with_eos(outs, &continued, eos);
++    }
++    madvise_hugepage(values.as_mut_ptr() as *mut u8, bound * 8);
++    struct Base(*mut i64);
++    // SAFETY: each chunk's range is handed out once, under the cursor lock,
++    // and ranges never overlap, so the raw writes below never alias.
++    unsafe impl Sync for Base {}
++    impl Base {
++        fn at(&self, at: usize) -> *mut i64 {
++            // SAFETY: callers stay within the reservation.
++            unsafe { self.0.add(at) }
++        }
++    }
++    let base = Base(values.as_mut_ptr());
++    struct Cursor {
++        next: usize,
++        at: usize,
++        overflow: bool,
++    }
++    let cursor = Mutex::new(Cursor { next: 0, at: 0, overflow: false });
++    let next = AtomicUsize::new(0);
++    let slots: Vec<OnceLock<ChunkTokens>> = (0..chunks.len()).map(|_| OnceLock::new()).collect();
++    let commit = || {
++        let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
++        {
++            let mut cur = cursor.lock().unwrap_or_else(|e| e.into_inner());
++            while !cur.overflow && cur.next < slots.len() {
++                let Some(chunk) = slots[cur.next].get() else { break };
++                let width = chunk.ids.len() + chunk.lens.len() - continued[cur.next] as usize;
++                if cur.at + width > bound {
++                    cur.overflow = true;
++                    break;
++                }
++                ranges.push((cur.next, cur.at, width));
++                cur.at += width;
++                cur.next += 1;
 +            }
-+        });
-+        slots.into_iter().map(|s| s.into_inner().expect("every chunk was encoded")).collect()
++        }
++        for (i, at, width) in ranges {
++            let chunk = slots[i].get().expect("committed chunks are encoded");
++            // SAFETY: [at, at + width) lies within the reservation (checked
++            // against `bound`) and is this chunk's alone.
++            let out = unsafe {
++                std::slice::from_raw_parts_mut(base.at(at) as *mut std::mem::MaybeUninit<i64>, width)
++            };
++            write_chunk_with_eos(chunk, continued[i], eos, out);
++        }
 +    };
++    rayon::scope(|s| {
++        for _ in 0..rayon::current_num_threads().min(chunks.len()) {
++            s.spawn(|_| {
++                loop {
++                    let i = next.fetch_add(1, Ordering::Relaxed);
++                    let Some(chunk) = chunks.get(i) else { break };
++                    // Each index is claimed exactly once.
++                    let _ = slots[i].set(encode(chunk));
++                    commit();
++                }
++            });
++        }
++    });
++    commit(); // a no-op: the last chunk's worker committed the rest
++    let outs: Vec<ChunkTokens> = slots.into_iter().map(|s| s.into_inner().expect("every chunk was encoded")).collect();
++    let cur = cursor.into_inner().unwrap_or_else(|e| e.into_inner());
++    if cur.overflow || cur.next != outs.len() {
++        drop(values);
++        return widen_with_eos(outs, &continued, eos);
++    }
++    let counts = row_counts(&outs);
++    let total = counts.iter().sum::<i64>() + counts.len() as i64;
++    assert_eq!(total as usize, cur.at, "the committed ranges cover the output");
++    let row_offsets = row_offsets_with_eos(&counts);
++    // SAFETY: the committed ranges cover all `total` slots, each written above.
++    unsafe { values.set_len(total as usize) };
++    defer_drop(outs);
++    Some((values, row_offsets))
++}
++
++fn encode_all<F: Fn(&EncodeChunk) -> ChunkTokens + Sync>(chunks: &[EncodeChunk], encode: &F) -> Vec<ChunkTokens> {
++    let next = AtomicUsize::new(0);
++    let slots: Vec<OnceLock<ChunkTokens>> = (0..chunks.len()).map(|_| OnceLock::new()).collect();
++    rayon::scope(|s| {
++        for _ in 0..rayon::current_num_threads().min(chunks.len()) {
++            s.spawn(|_| {
++                loop {
++                    let i = next.fetch_add(1, Ordering::Relaxed);
++                    let Some(chunk) = chunks.get(i) else { break };
++                    let _ = slots[i].set(encode(chunk));
++                }
++            });
++        }
++    });
++    slots.into_iter().map(|s| s.into_inner().expect("every chunk was encoded")).collect()
++}
++
++fn row_offsets_with_eos(counts: &[i64]) -> Vec<i32> {
++    let mut row_offsets = Vec::with_capacity(counts.len() + 1);
++    row_offsets.push(0i32);
++    let mut end = 0i32;
++    for &count in counts {
++        end += count as i32 + 1;
++        row_offsets.push(end);
++    }
++    row_offsets
++}
++
++/// A chunk's ids widened to i64, with an EOS after every row that ends in it.
++fn write_chunk_with_eos(chunk: &ChunkTokens, continued: bool, eos: i64, out: &mut [std::mem::MaybeUninit<i64>]) {
++    let (mut at, mut source) = (0usize, 0usize);
++    for (k, &len) in chunk.lens.iter().enumerate() {
++        let len = len as usize;
++        for (slot, &id) in out[at..at + len].iter_mut().zip(&chunk.ids[source..source + len]) {
++            slot.write(id as i64);
++        }
++        at += len;
++        source += len;
++        if !(continued && k + 1 == chunk.lens.len()) {
++            out[at].write(eos);
++            at += 1;
++        }
++    }
++    debug_assert_eq!(at, out.len());
++}
++
++/// The encoded chunks' ids and EOS in one i64 buffer, written after the encode.
++fn widen_with_eos(outs: Vec<ChunkTokens>, continued: &[bool], eos: i64) -> Option<(Vec<i64>, Vec<i32>)> {
++    use rayon::prelude::*;
 +    let counts = row_counts(&outs);
 +    let total = counts.iter().sum::<i64>() + counts.len() as i64;
 +    if total > i32::MAX as i64 {
 +        return None;
 +    }
-+    let mut row_offsets = Vec::with_capacity(counts.len() + 1);
-+    row_offsets.push(0i32);
-+    let mut end = 0i32;
-+    for &count in &counts {
-+        end += count as i32 + 1;
-+        row_offsets.push(end);
-+    }
++    let row_offsets = row_offsets_with_eos(&counts);
 +    // Uninitialized, on huge pages: every slot is written exactly once below.
 +    let mut values: Vec<i64> = Vec::with_capacity(total as usize);
 +    madvise_hugepage(values.as_mut_ptr() as *mut u8, total as usize * 8);
-+    // Each chunk's slice of the output: its ids plus an EOS after every row
-+    // that ends in it (all of its rows but a last one the next chunk continues).
 +    let mut rest = &mut values.spare_capacity_mut()[..total as usize];
 +    let mut tasks = Vec::with_capacity(outs.len());
 +    for (i, chunk) in outs.iter().enumerate() {
-+        let continued = outs.get(i + 1).is_some_and(|next| next.continues);
-+        let width = chunk.ids.len() + chunk.lens.len() - continued as usize;
++        let width = chunk.ids.len() + chunk.lens.len() - continued[i] as usize;
 +        let (head, tail) = rest.split_at_mut(width);
-+        tasks.push((chunk, continued, head));
++        tasks.push((chunk, continued[i], head));
 +        rest = tail;
 +    }
 +    assert!(rest.is_empty(), "the chunks' slices cover the output");
-+    tasks.into_par_iter().with_max_len(1).for_each(|(chunk, continued, out)| {
-+        let (mut at, mut source) = (0usize, 0usize);
-+        for (k, &len) in chunk.lens.iter().enumerate() {
-+            let len = len as usize;
-+            for (slot, &id) in out[at..at + len].iter_mut().zip(&chunk.ids[source..source + len]) {
-+                slot.write(id as i64);
-+            }
-+            at += len;
-+            source += len;
-+            if !(continued && k + 1 == chunk.lens.len()) {
-+                out[at].write(eos);
-+                at += 1;
-+            }
-+        }
-+        debug_assert_eq!(at, out.len());
-+    });
++    tasks
++        .into_par_iter()
++        .with_max_len(1)
++        .for_each(|(chunk, continued, out)| write_chunk_with_eos(chunk, continued, eos, out));
 +    // SAFETY: the slices cover all `total` slots, each written above.
 +    unsafe { values.set_len(total as usize) };
 +    defer_drop(outs);
@@ -138,8 +244,8 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// counts. The flat gather copies chunk buffers in parallel into a single
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
 diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
---- ../gigatoken-0.9.0/src/bpe/mod.rs	2026-12-07 23:07:56
-+++ ./src/bpe/mod.rs	2026-12-07 23:28:30
+--- ../gigatoken-0.9.0/src/bpe/mod.rs	2006-07-23 21:21:28
++++ ./src/bpe/mod.rs	2026-12-08 03:46:54
 @@ -159,6 +159,37 @@
          byte_remapping: Option<&ByteRemapping>,
          vocab_len: usize,
@@ -205,8 +311,8 @@ diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
                  dense[((a.0 as usize) << dense_log2) | b.0 as usize] = m.0;
              }
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
---- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2026-12-07 23:07:56
-+++ ./src/bpe/pretoken_cache.rs	2026-12-07 23:17:48
+--- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
++++ ./src/bpe/pretoken_cache.rs	2026-12-08 03:46:54
 @@ -344,6 +344,38 @@
          self.len
      }
@@ -247,8 +353,8 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
          self.slots.cap
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
---- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2026-12-07 23:07:56
-+++ ./src/bpe/tiktoken.rs	2026-12-07 23:28:47
+--- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
++++ ./src/bpe/tiktoken.rs	2026-12-08 03:46:54
 @@ -319,6 +319,22 @@
              &mut token_arena,
              0,
@@ -584,8 +690,8 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // byte string (merge result, or own ID under `ignore_merges`);
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
---- ../gigatoken-0.9.0/src/lib.rs	2026-12-07 23:07:56
-+++ ./src/lib.rs	2026-12-07 23:18:22
+--- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
++++ ./src/lib.rs	2026-12-08 03:46:54
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -785,8 +891,8 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::looks_like_repo_id, m)?)?;
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
---- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2026-12-07 23:07:56
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 23:28:30
+--- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 03:46:54
 @@ -63,8 +63,143 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -935,7 +1041,7 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      let config: TokenizerConfigJson = sonic_rs::from_slice(
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-07 23:16:47
++++ ./src/parquet_pages.rs	2026-12-08 03:46:54
 @@ -0,0 +1,398 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
