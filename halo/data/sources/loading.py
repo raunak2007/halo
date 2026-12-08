@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import mmap
 import os
 import pickle
 import uuid
@@ -73,6 +74,25 @@ _UNDECLARED = object()
 _WINDOWED_COLUMN_BYTES = 32 << 20
 
 
+def _map_file(path: str) -> pa.Buffer:
+    """The whole file at ``path`` mapped read-only, as one buffer. Where mmap has ``MAP_POPULATE`` (Linux) the mapping
+    is populated as it is made: under gVisor that is one call, where the decode's threads otherwise fault the file in
+    a page at a time as they first read it (on Modal's 16 CPUs, a parallel read of the 287 MB benchmark file took
+    20.3 ms on a fresh mapping, 14.5 ms on a populated one). Elsewhere, or where that mapping fails, pyarrow maps it.
+    The file is closed here; the mapping (and the duplicate descriptor Python's mmap keeps) goes when the last buffer
+    over it is freed, never closed while one is exported."""
+    if hasattr(mmap, "MAP_POPULATE"):
+        try:
+            with open(path, "rb") as file:
+                mapped = mmap.mmap(file.fileno(), 0, flags=mmap.MAP_SHARED | mmap.MAP_POPULATE, prot=mmap.PROT_READ)
+        except (OSError, ValueError) as error:
+            logger.debug(f"{path}: populated mapping failed ({error}); mapped by pyarrow")
+        else:
+            return pa.py_buffer(mapped)
+    with pa.memory_map(path) as mapped_file:
+        return mapped_file.read_buffer()
+
+
 def _read_row_group(
     path: str, parquet: pq.ParquetFile, index: int, reserve: int = 0, hold: list[pa.Buffer] | None = None
 ) -> pa.Table:
@@ -101,20 +121,20 @@ def _read_row_group(
         others = pool.submit(lambda: pq.ParquetFile(path).read_row_group(index, columns=rest, use_threads=True))
         pool.shutdown(wait=False)
     if threads > 1:
-        with pa.memory_map(path) as mapped:
-            source = mapped.read_buffer()
-            for field in schema:
-                leaf = leaves.get(field.name)
-                if leaf is None or field.type != pa.string():
-                    continue
-                if group.column(leaf).total_compressed_size < _WINDOWED_COLUMN_BYTES:
-                    continue
-                try:
-                    windowed[field.name] = read_string_column_in_windows(source, parquet, index, leaf, threads)
-                except ValueError as error:
-                    logger.debug(f"{path}: column {field.name} read whole ({error})")
-            if hold is not None and windowed:
-                hold.append(source)
+        source = _map_file(path)
+        for field in schema:
+            leaf = leaves.get(field.name)
+            if leaf is None or field.type != pa.string():
+                continue
+            if group.column(leaf).total_compressed_size < _WINDOWED_COLUMN_BYTES:
+                continue
+            try:
+                windowed[field.name] = read_string_column_in_windows(source, parquet, index, leaf, threads)
+            except ValueError as error:
+                logger.debug(f"{path}: column {field.name} read whole ({error})")
+        if hold is not None and windowed:
+            hold.append(source)
+        del source  # unmapped here unless held, once no buffer read from it is left
     if not windowed:
         if others is not None:
             others.result()  # its thread finishes before the whole group is read again

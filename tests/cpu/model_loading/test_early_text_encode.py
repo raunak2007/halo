@@ -1,5 +1,7 @@
 """An early text encode holds the file mapping its column was decoded from until the bake takes it, and no longer."""
 
+import gc
+import mmap
 import os
 import weakref
 
@@ -94,6 +96,26 @@ def windowed_parquet(tmp_path, monkeypatch) -> str:
     return str(path)
 
 
+@pytest.fixture(params=["populated", "pyarrow"])
+def mapping_kind(request, monkeypatch) -> list[tuple[int, int, int]]:
+    """The load maps the file one way: ``populated`` with mmap's ``MAP_POPULATE`` (given a no-op stand-in where the
+    platform has none, as on macOS), or ``pyarrow`` (``pa.memory_map``, as where mmap has no ``MAP_POPULATE``). Gives
+    the (length, flags, prot) of each mmap the load makes."""
+    if request.param == "pyarrow":
+        monkeypatch.delattr(mmap, "MAP_POPULATE", raising=False)
+    elif not hasattr(mmap, "MAP_POPULATE"):
+        monkeypatch.setattr(mmap, "MAP_POPULATE", 0, raising=False)
+    calls: list[tuple[int, int, int]] = []
+    real = mmap.mmap
+
+    def recording(fileno, length, *args, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ | mmap.PROT_WRITE, **kwargs):
+        calls.append((length, flags, prot))
+        return real(fileno, length, *args, flags=flags, prot=prot, **kwargs)
+
+    monkeypatch.setattr(mmap, "mmap", recording)
+    return calls
+
+
 def _held_mappings(encode: EarlyTextEncode, path: str) -> list[weakref.ref]:
     """Weak references to what ``encode`` holds, checked to be one mapping of the whole file at ``path``."""
     assert [type(held) for held in encode._held] == [pa.Buffer]
@@ -102,7 +124,7 @@ def _held_mappings(encode: EarlyTextEncode, path: str) -> list[weakref.ref]:
 
 
 @pytest.mark.parametrize("prefetch", [False, True])
-def test_the_load_hands_the_mapping_to_the_encode_and_the_take_releases_it(windowed_parquet, prefetch):
+def test_the_load_hands_the_mapping_to_the_encode_and_the_take_releases_it(windowed_parquet, mapping_kind, prefetch):
     if prefetch:
         loading.prefetch_local_parquet(windowed_parquet)
     encode = _encode()
@@ -133,6 +155,48 @@ def test_a_prefetch_with_no_encode_offered_holds_no_mapping(windowed_parquet):
     assert group.num_rows == 1200 and hold == []
     dataset = load_local_parquet(windowed_parquet)["train"]  # nothing offered: the cache-file path
     assert dataset.cache_files and not loading._prefetched
+
+
+def test_the_mapping_is_populated_where_mmap_can(windowed_parquet, mapping_kind):
+    hold: list[pa.Buffer] = []
+    parquet = pq.ParquetFile(windowed_parquet)
+    group = loading._read_row_group(windowed_parquet, parquet, 0, hold=hold)
+    assert group.equals(parquet.read_row_group(0))
+    assert [type(held) for held in hold] == [pa.Buffer] and hold[0].size == os.path.getsize(windowed_parquet)
+    if not hasattr(mmap, "MAP_POPULATE"):
+        assert mapping_kind == [], "mapped with mmap where it has no MAP_POPULATE"
+        return
+    ((length, flags, prot),) = mapping_kind
+    assert length == 0 and prot == mmap.PROT_READ
+    assert flags == mmap.MAP_SHARED | mmap.MAP_POPULATE
+    mapping = weakref.ref(hold[0])
+    hold.clear()
+    assert mapping() is None, "the populated mapping outlived the last buffer over it"
+
+
+def test_both_mappings_give_the_same_table(windowed_parquet, monkeypatch):
+    parquet = pq.ParquetFile(windowed_parquet)
+    populated = loading._read_row_group(windowed_parquet, parquet, 0)
+    if not hasattr(mmap, "MAP_POPULATE"):
+        monkeypatch.setattr(mmap, "MAP_POPULATE", 0, raising=False)
+        populated = loading._read_row_group(windowed_parquet, parquet, 0)
+    monkeypatch.delattr(mmap, "MAP_POPULATE")
+    by_pyarrow = loading._read_row_group(windowed_parquet, parquet, 0)
+    assert populated.equals(by_pyarrow) and populated.equals(parquet.read_row_group(0))
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="no /dev/fd to count descriptors in")
+def test_the_load_leaves_no_file_descriptor_open(windowed_parquet, mapping_kind):
+    parquet = pq.ParquetFile(windowed_parquet)
+    loading._read_row_group(windowed_parquet, parquet, 0)  # pyarrow's own lazily opened descriptors, once
+    gc.collect()
+    before = len(os.listdir("/dev/fd"))
+    hold: list[pa.Buffer] = []
+    for _ in range(3):
+        loading._read_row_group(windowed_parquet, parquet, 0, hold=hold)
+    hold.clear()
+    gc.collect()
+    assert len(os.listdir("/dev/fd")) == before
 
 
 if __name__ == "__main__":
