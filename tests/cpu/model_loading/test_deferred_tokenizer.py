@@ -232,6 +232,8 @@ def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited
     assert "text" not in early_text_encode.offered_encodes
     if (os.cpu_count() or 1) > 1:  # one CPU decodes the whole group, over no mapping
         assert mappings, "the encode held no file mapping"
+    if started._releaser is not None:
+        started._releaser.join()
     assert all(mapping() is None for mapping in mappings), "the take kept the file mapped"
     loaded = AutoTokenizer.from_pretrained(snapshot)
     assert rows["input_ids"] == [ids + [loaded.eos_token_id] for ids in loaded([t for t in texts if t])["input_ids"]]
@@ -253,6 +255,8 @@ def test_a_bake_that_does_not_take_the_early_encode_releases_its_mapping(snapsho
         assert mappings, "the encode held no file mapping"
     config = _config(snapshot, **overrides)
     tokenize_dataset(dataset, AutoTokenizer.from_pretrained(snapshot), config, "train")
+    if encode._releaser is not None:  # a declined take releases on a thread of its own
+        encode._releaser.join()
     assert all(mapping() is None for mapping in mappings), "the bake left the file mapped"
 
 

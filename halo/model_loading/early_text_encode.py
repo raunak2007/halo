@@ -36,6 +36,7 @@ class EarlyTextEncode:
         self._column: pa.ChunkedArray | None = None
         self._rows: pa.ChunkedArray | None = None
         self._held: tuple[object, ...] = ()
+        self._releaser: threading.Thread | None = None
 
     def start(self, source: str | None, column: pa.ChunkedArray, hold: Sequence[object] = ()) -> None:
         """Encode ``column`` on a thread: it is about to be written as column ``text_field`` of the Arrow file
@@ -59,7 +60,8 @@ class EarlyTextEncode:
     def take(self, source: str | None, column: pa.ChunkedArray, native: Any, eos_id: int) -> pa.ChunkedArray | None:
         """The rows of ``column``, column ``text_field`` of the Arrow file ``source`` (None for a table in memory), if
         this encode was made with ``native`` and ``eos_id`` and started on that column of that file, or on these very
-        buffers; ``None`` otherwise. What ``start`` was given to hold is released either way."""
+        buffers; ``None`` otherwise. What ``start`` was given to hold is released either way, on a thread of its own,
+        so unmapping a file does not delay the bake."""
         try:
             if self._thread is None or eos_id != self.eos_id or native is not self.native():
                 return None
@@ -70,11 +72,18 @@ class EarlyTextEncode:
                 return None
             return self._rows
         finally:
-            self.release()
+            self._release_on_thread()
 
     def release(self) -> None:
         """Drop what ``start`` was given to hold."""
         self._held = ()
+
+    def _release_on_thread(self) -> None:
+        held, self._held = self._held, ()
+        if held:
+            self._releaser = threading.Thread(target=held.__len__, name="halo-early-text-release", daemon=True)
+            del held  # the thread's target keeps the tuple alive until the thread ends
+            self._releaser.start()
 
 
 def _same_buffers(column: pa.ChunkedArray, started: pa.ChunkedArray | None) -> bool:

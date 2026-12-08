@@ -39,10 +39,18 @@ def _started() -> tuple[EarlyTextEncode, weakref.ref]:
     return encode, weakref.ref(mapping)
 
 
+def _join_release(encode: EarlyTextEncode) -> None:
+    """Wait for the thread a take released the held mapping on, if it started one."""
+    if encode._releaser is not None:
+        encode._releaser.join()
+
+
 def test_the_mapping_is_held_until_the_take_and_released_after():
     encode, mapping = _started()
     assert mapping() is not None
     assert encode.take(None, COLUMN, NATIVE, 0) is ROWS
+    assert encode._releaser is not None, "the take did not release the mapping on a thread"
+    _join_release(encode)
     assert mapping() is None
 
 
@@ -59,6 +67,7 @@ def test_the_mapping_is_held_until_the_take_and_released_after():
 def test_a_declined_take_releases_the_mapping(take):
     encode, mapping = _started()
     assert take(encode) is None
+    _join_release(encode)
     assert mapping() is None
 
 
@@ -103,6 +112,7 @@ def test_the_load_hands_the_mapping_to_the_encode_and_the_take_releases_it(windo
     mappings = _held_mappings(encode, windowed_parquet)
     assert all(mapping() is not None for mapping in mappings)
     assert encode.take(None, dataset.data.table.column("text"), NATIVE, 0) is ROWS
+    _join_release(encode)
     assert all(mapping() is None for mapping in mappings)
 
 
@@ -112,6 +122,7 @@ def test_a_take_declined_after_the_load_releases_the_mapping(windowed_parquet):
     dataset = load_local_parquet(windowed_parquet)["train"]
     mappings = _held_mappings(encode, windowed_parquet)
     assert encode.take(None, dataset.data.table.column("text"), object(), 0) is None
+    _join_release(encode)
     assert all(mapping() is None for mapping in mappings)
 
 
