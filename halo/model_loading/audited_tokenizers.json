@@ -1,29 +1,29 @@
 {
-  "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd": {
-    "encoder_tables": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tables",
-    "encoder_tables_sha256": "d9e91777af5a55ec7fe647306883b56cbdde9fe718a56dc2ebebd88b2d5aab46",
-    "eos_token": "<|im_end|>",
-    "eos_token_id": 151645,
-    "length": 151669,
+  "85028be1380a9504778b49358112b4845da59c5beb68e33b0d25759e88ab87de": {
+    "encoder_tables": "85028be1380a9504778b49358112b4845da59c5beb68e33b0d25759e88ab87de.tables",
+    "encoder_tables_sha256": "746c55c3b9d992d029367492aef0f06f548e0dd566d120cc6ae68cd35aca9d75",
+    "eos_token": "<|return|>",
+    "eos_token_id": 200002,
+    "length": 200019,
     "libraries": {
       "gigatoken": "0.9.0",
       "tokenizers": "0.23.1",
       "transformers": "5.24.1"
     },
-    "merge_pairs": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.pairs",
-    "merge_pairs_sha256": "a81974dd273a6e631d9300b2d242d179841c1e0c543735d4eec6cae6165506e9",
+    "merge_pairs": "85028be1380a9504778b49358112b4845da59c5beb68e33b0d25759e88ab87de.pairs",
+    "merge_pairs_sha256": "58ecc5b8098826728318fe4352e803279b39737c5439906e0768ab60a63daade",
     "pad_token": "<|endoftext|>",
-    "probe_ids_sha256": "45f770709d6e6a11c4e7a975ebc25f27121385dc38ee7e904508c903d93c5084",
+    "probe_ids_sha256": "71d20e39465abd88ba2a6e00883ee9587d2a38e5f460336d48f993b4c2872f49",
     "probes": [
       "The quick brown fox jumps over the lazy dog. 12345",
       "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥",
       "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
-      "<|im_end|> text between <|endoftext|> text between <|im_start|> text between <|object_ref_start|> text between <|object_ref_end|> text between <|box_start|> text between <|box_end|> text between <|quad_start|>",
-      "<|im_start|>user\nbackend probe?<|im_end|>\n<|im_start|>assistant\nbackend probe.<|im_end|>\n"
+      "<|startoftext|> text between <|return|> text between <|endoftext|>",
+      "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-12-08\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>user<|message|>backend probe?<|end|><|start|>assistant<|channel|>final<|message|>backend probe.<|return|>"
     ],
-    "ranks": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tiktoken",
-    "ranks_scheme": "qwen2",
-    "ranks_sha256": "b2b1b8dfb5cc5f024bafc373121c6aba3f66f9a5a0269e243470a1de16a33186",
-    "tokenizer_class": "Qwen2Tokenizer"
+    "ranks": "85028be1380a9504778b49358112b4845da59c5beb68e33b0d25759e88ab87de.tiktoken",
+    "ranks_scheme": "o200k",
+    "ranks_sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+    "tokenizer_class": "TokenizersBackend"
   }
 }

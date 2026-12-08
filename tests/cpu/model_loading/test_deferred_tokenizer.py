@@ -692,7 +692,9 @@ def test_the_shipped_merge_pairs_are_the_shipped_rank_files(snapshot):
     pairs = (dt.TOKENIZER_RANKS_DIR / audited.merge_pairs).read_bytes()
     assert hashlib.sha256(pairs).hexdigest() == audited.merge_pairs_sha256
     extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
-    built = extension.BPETokenizer.from_tiktoken_model(str(ranks), str(snapshot / "tokenizer_config.json"), "qwen2")
+    built = extension.BPETokenizer.from_tiktoken_model(
+        str(ranks), str(snapshot / "tokenizer_config.json"), audited.ranks_scheme
+    )
     assert built._merge_pairs()[: _rank_count(ranks) * 8] == pairs
 
 
