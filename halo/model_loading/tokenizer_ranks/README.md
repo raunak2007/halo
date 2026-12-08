@@ -23,6 +23,5 @@ slot for slot, as the rank-file build; this one was checked to give that build's
 devbench FineWeb sample, and the audit script records one only after its encoder has the rank-file build's seed
 state and gives the rank file's ids on every audited text.
 
-`681bee81….tiktoken` comes from the `tokenizer.json` of
-[Qwen/Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) at revision
-`cdbee75f17c01a7cc42f958dc650907174af0554`, released by the Qwen team under the Apache License 2.0.
+This branch's audited snapshot, of [thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) at revision `885d78bfca61a7e9a498e33cfa7ad35850533b8c`, has no rank file: gigatoken's rank-file build stopped on an assertion for this vocabulary in the audit, so the
+encoder is built from the snapshot's own `tokenizer.json`.
