@@ -53,6 +53,11 @@ class AuditedTokenizer:
     # extension without it, reads the rank file.
     encoder_tables: str | None = None
     encoder_tables_sha256: str | None = None
+    # The snapshot's added tokens as a tokenizer_config.json's `added_tokens_decoder`, under TOKENIZER_RANKS_DIR, for a
+    # snapshot whose own tokenizer_config.json leaves them to its tokenizer.json: gigatoken's rank-file builds read
+    # the added tokens from the config they are given, which is this file in place of the snapshot's where recorded.
+    added_tokens: str | None = None
+    added_tokens_sha256: str | None = None
 
     def matches_probe_ids(self, ids: list[list[int]] | None) -> bool:
         """Whether ``ids`` are the recorded tokenizer's ids of ``probes``, one list per probe."""
@@ -235,6 +240,20 @@ def _byte_level_decoder() -> dict[str, int]:
     printable = [*range(ord("!"), ord("~") + 1), *range(ord("¡"), ord("¬") + 1), *range(ord("®"), ord("ÿ") + 1)]
     shifted = [byte for byte in range(256) if byte not in printable]
     return {chr(b): b for b in printable} | {chr(256 + i): b for i, b in enumerate(shifted)}
+
+
+def added_tokens_config(snapshot: str | Path) -> bytes | None:
+    """A tokenizer_config.json holding only the snapshot's added tokens as ``added_tokens_decoder``, built from its
+    tokenizer.json, for a snapshot whose own tokenizer_config.json lacks some of them (gigatoken's rank-file builds
+    take the added tokens from that config alone); ``None`` where the snapshot's config already lists every one."""
+    root = Path(snapshot)
+    added = json.loads((root / "tokenizer.json").read_text()).get("added_tokens") or []
+    listed = json.loads((root / "tokenizer_config.json").read_text()).get("added_tokens_decoder") or {}
+    wanted = {str(token["id"]): token for token in sorted(added, key=lambda token: token["id"])}
+    if all(listed.get(key, {}).get("content") == token["content"] for key, token in wanted.items()):
+        return None
+    decoder = {key: {name: value for name, value in token.items() if name != "id"} for key, token in wanted.items()}
+    return (json.dumps({"added_tokens_decoder": decoder}, indent=1, ensure_ascii=False) + "\n").encode()
 
 
 def byte_level_rank_file(snapshot: str | Path) -> bytes:
