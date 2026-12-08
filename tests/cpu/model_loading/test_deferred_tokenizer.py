@@ -351,6 +351,25 @@ def test_the_rust_eos_pass_gives_the_installed_gigatokens_ids_on_a_sliced_column
     assert rows.to_pylist() == [installed.encode(text).tolist() + [151645] for text in texts]
 
 
+@needs_patched_extension
+def test_the_rust_eos_pass_keeps_a_document_split_across_chunks_whole(snapshot, ranked):
+    """Documents of a few MB each span several chunks of the parallel encode; each still gets its ids and one EOS."""
+    ranks = str(tb.TOKENIZER_RANKS_DIR / ranked.ranks)
+    config = str(snapshot / "tokenizer_config.json")
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    patched = extension.BPETokenizer.from_tiktoken_model(ranks, config, "qwen2")
+    installed = tb.gigatoken.Tokenizer(snapshot)
+    rng = np.random.default_rng(0)
+    words = np.array(["alpha", "beta", "gamma", "δέλτα", "12345", "🚀", "the", "fox."])
+    big = [" ".join(rng.choice(words, size=n)) for n in (900_000, 5)]
+    texts = [big[0], "short one", big[1], big[0][:3_000_001], "last"]
+    strings = pa.array(texts, pa.string())
+    offsets = np.frombuffer(strings.buffers()[1], dtype=np.int32)[: len(strings) + 1]
+    rows = tb._encode_offsets_with_eos(patched, strings, offsets, 151645, threads=4)
+    assert rows is not None
+    assert rows.to_pylist() == [installed.encode(text).tolist() + [151645] for text in texts]
+
+
 def _rank_count(ranks: Path) -> int:
     return sum(1 for line in ranks.read_bytes().splitlines() if line.strip())
 
