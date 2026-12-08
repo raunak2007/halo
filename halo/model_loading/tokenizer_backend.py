@@ -377,7 +377,9 @@ def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: Modul
     the audit checked it gives the rank file's encoder, and the rank file is not read."""
     if audited.ranks is None or audited.ranks_scheme is None:
         return None
-    config = str(Path(model_dir) / "tokenizer_config.json")
+    config = _audited_config(model_dir, audited)
+    if config is None:
+        return None
     pairs = _audited_merge_pairs(audited, extension)
     if pairs is not None and (tables := _audited_encoder_tables(audited, extension)) is not None:
         return extension.BPETokenizer.from_encoder_tables(str(tables), str(pairs), config, audited.ranks_scheme)
@@ -389,6 +391,17 @@ def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: Modul
             str(ranks), str(pairs), config, audited.ranks_scheme
         )
     return extension.BPETokenizer.from_tiktoken_model(str(ranks), config, audited.ranks_scheme)
+
+
+def _audited_config(model_dir: str, audited: AuditedTokenizer) -> str | None:
+    """The tokenizer config a rank-file build reads the added tokens from: the audit's added-tokens file where it
+    records one (``None`` if that file is not the one recorded), else the snapshot's own tokenizer_config.json."""
+    if audited.added_tokens is None:
+        return str(Path(model_dir) / "tokenizer_config.json")
+    added = TOKENIZER_RANKS_DIR / audited.added_tokens
+    if not added.is_file() or hashlib.sha256(added.read_bytes()).hexdigest() != audited.added_tokens_sha256:
+        return None
+    return str(added)
 
 
 def _audited_merge_pairs(audited: AuditedTokenizer, extension: ModuleType) -> Path | None:
