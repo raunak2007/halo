@@ -45,8 +45,9 @@ TEXTS = [
 
 @pytest.fixture(autouse=True)
 def no_offered_encodes(monkeypatch):
-    """Each test starts with no early encode offered and leaves none behind."""
+    """Each test starts with no early encode offered and no decode prefetched, and leaves none behind."""
     monkeypatch.setattr(early_text_encode, "offered_encodes", {})
+    monkeypatch.setattr(loading, "_prefetched", {})
 
 
 @pytest.fixture(scope="module")
@@ -269,13 +270,13 @@ def test_a_prefetch_of_a_file_changed_since_is_not_taken(snapshot, audited, tmp_
     pq.write_table(pa.table({"text": ["old text"] * 10}), parquet_file)
     calls = _count_decodes(monkeypatch)
     loading.prefetch_local_parquet(str(parquet_file))
-    next(iter(loading._prefetched.values())).result()
+    next(iter(loading._prefetched.values()))[1].result()
     pq.write_table(pa.table({"text": ["new text, longer than the old"] * 12}), parquet_file)
     tool.load_tokenizer(_config(snapshot))
     dataset = load_local_parquet(str(parquet_file))["train"]
     assert calls == ["prefetch", "load"]
     assert dataset["text"] == ["new text, longer than the old"] * 12
-    assert not loading._prefetched or all(f.done() for f in loading._prefetched.values())
+    assert not loading._prefetched, "the load kept the stale prefetch"
 
 
 def test_a_prefetch_the_load_does_not_take_is_dropped(tmp_path, monkeypatch):

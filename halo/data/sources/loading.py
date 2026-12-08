@@ -103,9 +103,9 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int, reserve: int
     return pa.Table.from_arrays(columns, schema=schema)
 
 
-# Decodes of a local Parquet file's one row group started ahead of its load, by the file's identity (path, size,
-# modification time): see prefetch_local_parquet.
-_prefetched: dict[str, Future[pa.Table | None]] = {}
+# Decodes of a local Parquet file's one row group started ahead of its load, by the file's real path, each with the
+# file's identity (path, size, modification time) when it started: see prefetch_local_parquet.
+_prefetched: dict[str, tuple[str, Future[pa.Table | None]]] = {}
 
 
 def _parquet_identity(path: str) -> str:
@@ -126,18 +126,20 @@ def prefetch_local_parquet(path: str) -> None:
         return _read_row_group(path, parquet, 0, reserve=1) if parquet.num_row_groups == 1 else None
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-prefetch")
-    _prefetched[identity] = pool.submit(decode)
+    _prefetched[os.path.realpath(path)] = (identity, pool.submit(decode))
     pool.shutdown(wait=False)
 
 
-def _take_prefetched(identity: str) -> pa.Table | None:
-    """The prefetched decode of the file with ``identity``, waited for; ``None`` if none was started or it failed."""
-    if (future := _prefetched.pop(identity, None)) is None:
+def _take_prefetched(path: str, identity: str) -> pa.Table | None:
+    """The prefetched decode of ``path``, waited for, if the file had ``identity`` when it started; ``None`` if none
+    was started, the file changed since or the decode failed. Either way the prefetch is dropped."""
+    started, future = _prefetched.pop(os.path.realpath(path), (None, None))
+    if future is None or started != identity:
         return None
     try:
         return future.result()
     except Exception as error:  # the load decodes the file itself
-        logger.debug(f"prefetch of {identity} failed ({error})")
+        logger.debug(f"prefetch of {path} failed ({error})")
         return None
 
 
@@ -148,7 +150,7 @@ def _load_for_early_encode(path: str, cache_file: str, identity: str) -> Dataset
     parquet = pq.ParquetFile(path)
     if parquet.num_row_groups != 1 or not wants_early_text_encode(parquet.schema_arrow):
         return None
-    group = _take_prefetched(identity)
+    group = _take_prefetched(path, identity)
     if group is None or group.schema != parquet.schema_arrow:
         group = _read_row_group(path, parquet, 0)
     start_early_text_encodes(None, group)
@@ -174,7 +176,7 @@ def load_local_parquet(path: str) -> DatasetDict:
     cache_file = os.path.join(cache_dir, f"halo-parquet-{hashlib.sha256(identity.encode()).hexdigest()[:16]}.arrow")
     if (in_memory := _load_for_early_encode(path, cache_file, identity)) is not None:
         return DatasetDict({"train": in_memory})
-    _prefetched.pop(identity, None)  # a prefetch this load does not take is dropped
+    _prefetched.pop(os.path.realpath(path), None)  # a prefetch this load does not take is dropped
     if not os.path.exists(cache_file):
         os.makedirs(cache_dir, exist_ok=True)
         parquet = pq.ParquetFile(path)
