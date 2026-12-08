@@ -1,29 +1,31 @@
 {
-  "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd": {
-    "encoder_tables": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tables",
-    "encoder_tables_sha256": "d9e91777af5a55ec7fe647306883b56cbdde9fe718a56dc2ebebd88b2d5aab46",
-    "eos_token": "<|im_end|>",
-    "eos_token_id": 151645,
-    "length": 151669,
+  "945bd957f2862604a207a7a54a5af0252070d6f0ced6ec0f992d198eeff2e6f4": {
+    "added_tokens": "945bd957f2862604a207a7a54a5af0252070d6f0ced6ec0f992d198eeff2e6f4.added.json",
+    "added_tokens_sha256": "33adc8520d990b757de16cbb2cf7960193b0f0d55b461dc5473e9696ac8172fd",
+    "encoder_tables": "945bd957f2862604a207a7a54a5af0252070d6f0ced6ec0f992d198eeff2e6f4.tables",
+    "encoder_tables_sha256": "f8b524ef462ece29699d97d5e1c3d3735ebeaa98cfa572d2d93850d2fd148e37",
+    "eos_token": "<|end_of_text|>",
+    "eos_token_id": 200001,
+    "length": 202048,
     "libraries": {
       "gigatoken": "0.9.0",
       "tokenizers": "0.23.1",
       "transformers": "5.24.1"
     },
-    "merge_pairs": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.pairs",
-    "merge_pairs_sha256": "a81974dd273a6e631d9300b2d242d179841c1e0c543735d4eec6cae6165506e9",
-    "pad_token": "<|endoftext|>",
-    "probe_ids_sha256": "45f770709d6e6a11c4e7a975ebc25f27121385dc38ee7e904508c903d93c5084",
+    "merge_pairs": "945bd957f2862604a207a7a54a5af0252070d6f0ced6ec0f992d198eeff2e6f4.pairs",
+    "merge_pairs_sha256": "3828fd088001240bb056001ddcf6ee53ab2f43f7f6108cc054d96954f5c04255",
+    "pad_token": "<|finetune_right_pad|>",
+    "probe_ids_sha256": "ad4fa735895e90da99c1dc98fd65676fe7ff582ecfd9dc10040188b8a0caec42",
     "probes": [
       "The quick brown fox jumps over the lazy dog. 12345",
       "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥",
       "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
-      "<|im_end|> text between <|endoftext|> text between <|im_start|> text between <|object_ref_start|> text between <|object_ref_end|> text between <|box_start|> text between <|box_end|> text between <|quad_start|>",
-      "<|im_start|>user\nbackend probe?<|im_end|>\n<|im_start|>assistant\nbackend probe.<|im_end|>\n"
+      "<|begin_of_text|> text between <|end_of_text|> text between <|finetune_right_pad|> text between <|reserved_special_token_2|> text between <|reserved_special_token_3|> text between <|reserved_special_token_4|> text between <|reserved_special_token_5|> text between <|reserved_special_token_6|>",
+      "<|begin_of_text|><|start|>system<|message|>You are a helpful AI assistant.\nKnowledge cutoff: 2026-01-04.\nCurrent date: 2026-12-08.\n\nReasoning strength: high.\n\n# Valid recipients: \"self\", \"user\".<|eot|><|start|>user<|message|>backend probe?<|eot|><|start|>assistant to=user<|message|>backend probe.<|eot|>"
     ],
-    "ranks": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tiktoken",
-    "ranks_scheme": "qwen2",
-    "ranks_sha256": "b2b1b8dfb5cc5f024bafc373121c6aba3f66f9a5a0269e243470a1de16a33186",
-    "tokenizer_class": "Qwen2Tokenizer"
+    "ranks": "945bd957f2862604a207a7a54a5af0252070d6f0ced6ec0f992d198eeff2e6f4.tiktoken",
+    "ranks_scheme": "o200k",
+    "ranks_sha256": "d0bdbaf59b0762c8c807617e2d8ea51420eb1b1de266df2495be755c8e0ed6ed",
+    "tokenizer_class": "TokenizersBackend"
   }
 }
