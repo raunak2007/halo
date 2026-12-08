@@ -12,11 +12,11 @@ import json
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
 from halo.model_loading.glibc_heap import restore_glibc_heap
+from halo.model_loading.patched_gigatoken import installed_version
 
 AUDITED_TOKENIZERS_FILE = Path(__file__).with_name("audited_tokenizers.json")
 # Rank files gigatoken loads an audited byte-level BPE from in place of its tokenizer.json, named by the snapshot.
@@ -78,13 +78,7 @@ def snapshot_sha256(model_dir: str | Path) -> str | None:
 
 def installed_libraries() -> dict[str, str]:
     """The installed versions of ``AUDITED_LIBRARIES``, one missing as ``""``."""
-    versions = {}
-    for name in AUDITED_LIBRARIES:
-        try:
-            versions[name] = version(name)
-        except PackageNotFoundError:
-            versions[name] = ""
-    return versions
+    return {name: installed_version(name) for name in AUDITED_LIBRARIES}
 
 
 def sole_installed_audit() -> AuditedTokenizer | None:

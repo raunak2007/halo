@@ -61,13 +61,20 @@ def load_patched_gigatoken(installed_version: str) -> ModuleType | None:
         return _load_patched_gigatoken(installed_version)
 
 
+@functools.cache
+def installed_version(name: str) -> str:
+    """The installed version of distribution ``name``, ``""`` if it is not installed. Looked up once per process: a
+    lookup scans every installed distribution, and the audited bake's path asks for the same few before its build."""
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return ""
+
+
 def native_extension() -> ModuleType | None:
     """The patched extension for the installed gigatoken, if one is installed and the extension applies to it."""
-    try:
-        installed = importlib.metadata.version("gigatoken")
-    except importlib.metadata.PackageNotFoundError:
-        return None
-    return load_patched_gigatoken(installed)
+    installed = installed_version("gigatoken")
+    return load_patched_gigatoken(installed) if installed else None
 
 
 @functools.cache
