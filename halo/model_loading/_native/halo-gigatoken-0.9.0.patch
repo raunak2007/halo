@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
 --- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-08 03:46:54
++++ ./Cargo.lock	2026-12-08 04:16:11
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -11,7 +11,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
 --- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-08 03:46:54
++++ ./Cargo.toml	2026-12-08 04:16:11
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -22,7 +22,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
 --- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-08 03:46:54
++++ ./pyproject.toml	2026-12-08 04:16:11
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -43,7 +43,7 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 --- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-08 03:48:51
++++ ./src/batch.rs	2026-12-08 04:16:11
 @@ -612,6 +612,198 @@
      }
  }
@@ -245,7 +245,7 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
 diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
 --- ../gigatoken-0.9.0/src/bpe/mod.rs	2006-07-23 21:21:28
-+++ ./src/bpe/mod.rs	2026-12-08 03:46:54
++++ ./src/bpe/mod.rs	2026-12-08 04:16:12
 @@ -159,6 +159,37 @@
          byte_remapping: Option<&ByteRemapping>,
          vocab_len: usize,
@@ -296,7 +296,13 @@ diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
              return None;
          }
  
-@@ -191,11 +219,11 @@
+@@ -186,16 +214,16 @@
+         // table.
+         let max_initial = byte_remapping
+             .map_or(255, |br| br.mapping.iter().map(|t| t.0).max().unwrap_or(0));
+-        let dense_log2 = (32 - max_initial.leading_zeros()).clamp(11, 11);
++        let dense_log2 = (32 - max_initial.leading_zeros()).clamp(9, 9);
+         let mut dense = vec![u32::MAX; 1usize << (2 * dense_log2)].into_boxed_slice();
  
          // Flat level holds all merges (including the dense subset, so it is
          // a complete map on its own) at ≤ 1/2 load.
@@ -312,7 +318,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
              }
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
 --- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-08 03:46:54
++++ ./src/bpe/pretoken_cache.rs	2026-12-08 04:16:12
 @@ -344,6 +344,38 @@
          self.len
      }
@@ -354,7 +360,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 --- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-08 03:46:54
++++ ./src/bpe/tiktoken.rs	2026-12-08 04:16:12
 @@ -319,6 +319,22 @@
              &mut token_arena,
              0,
@@ -691,7 +697,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-08 03:46:54
++++ ./src/lib.rs	2026-12-08 04:16:12
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -892,7 +898,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
 --- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 03:46:54
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 04:16:12
 @@ -63,8 +63,143 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -1041,7 +1047,7 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      let config: TokenizerConfigJson = sonic_rs::from_slice(
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-08 03:46:54
++++ ./src/parquet_pages.rs	2026-12-08 04:16:12
 @@ -0,0 +1,398 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
