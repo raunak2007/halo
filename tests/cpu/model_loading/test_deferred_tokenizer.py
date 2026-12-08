@@ -682,19 +682,27 @@ def test_merge_pairs_that_do_not_join_to_their_tokens_are_refused(snapshot, rank
         )
 
 
-@needs_patched_extension
-def test_the_shipped_merge_pairs_are_the_shipped_rank_files(snapshot):
+def _shipped_qwen_audit(recorded: str) -> dt.AuditedTokenizer:
+    """The shipped audit, if it records ``recorded`` for a qwen2-scheme rank file: the vocabulary of this module's
+    snapshot, whose tokenizer_config.json the shipped files are checked against. Skips otherwise, as on a track whose
+    shipped audit is another model's."""
     (audited,) = (
         dt.AuditedTokenizer(snapshot=key, **entry)
         for key, entry in json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text()).items()
     )
+    if audited.ranks_scheme != "qwen2" or getattr(audited, recorded) is None:
+        pytest.skip(f"the shipped audit records no {recorded} of a qwen2 rank file")
+    return audited
+
+
+@needs_patched_extension
+def test_the_shipped_merge_pairs_are_the_shipped_rank_files(snapshot):
+    audited = _shipped_qwen_audit("merge_pairs")
     ranks = dt.TOKENIZER_RANKS_DIR / audited.ranks
     pairs = (dt.TOKENIZER_RANKS_DIR / audited.merge_pairs).read_bytes()
     assert hashlib.sha256(pairs).hexdigest() == audited.merge_pairs_sha256
     extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
-    built = extension.BPETokenizer.from_tiktoken_model(
-        str(ranks), str(snapshot / "tokenizer_config.json"), audited.ranks_scheme
-    )
+    built = extension.BPETokenizer.from_tiktoken_model(str(ranks), str(snapshot / "tokenizer_config.json"), "qwen2")
     assert built._merge_pairs()[: _rank_count(ranks) * 8] == pairs
 
 
@@ -758,10 +766,7 @@ def test_truncated_encoder_tables_are_refused(snapshot, paired, tabled):
 
 @needs_patched_extension
 def test_the_shipped_encoder_tables_are_the_shipped_rank_files(snapshot):
-    (audited,) = (
-        dt.AuditedTokenizer(snapshot=key, **entry)
-        for key, entry in json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text()).items()
-    )
+    audited = _shipped_qwen_audit("encoder_tables")
     ranks = dt.TOKENIZER_RANKS_DIR / audited.ranks
     pairs = dt.TOKENIZER_RANKS_DIR / audited.merge_pairs
     tables = (dt.TOKENIZER_RANKS_DIR / audited.encoder_tables).read_bytes()
