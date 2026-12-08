@@ -117,32 +117,66 @@ def find_audited_tokenizer(model_dir: str | Path) -> AuditedTokenizer | None:
     return audited if audited.libraries == installed_libraries() else None
 
 
+# The stand-in's own state, never handed to the loaded tokenizer.
+_OWN_ATTRIBUTES = ("_load", "_load_unaudited", "_loaded", "_native", "_audit")
+# What the stand-in serves from its audit without loading the tokenizer, once the snapshot is known to be the audit's.
+_AUDITED_FACTS = ("audited", "eos_token", "eos_token_id", "pad_token", "split_special_tokens")
+
+
 class DeferredTokenizer:
     """Stands in for ``load()``'s tokenizer, whose snapshot is ``audited``: its EOS and pad tokens, EOS id, length and
     name come from the audit, and ``native`` gives a gigatoken encoder checked on the audit's probes, or ``None``;
     anything else loads the tokenizer once and hands every access to it, ``isinstance`` included. ``type()`` tells the
-    stand-in apart."""
+    stand-in apart.
 
-    def __init__(self, name_or_path: str, audited: AuditedTokenizer, native: Future[Any], load: Callable[[], Any]):
+    ``audited`` may be a future of the snapshot's audit, its hash still running: then each fact, the encoder and the
+    load wait for it, and a snapshot it finds no audit for (``None``) serves no fact and no encoder, and loads by
+    ``load_unaudited`` on first use, as a snapshot never audited loads."""
+
+    def __init__(
+        self,
+        name_or_path: str,
+        audited: AuditedTokenizer | Future[AuditedTokenizer | None],
+        native: Future[Any],
+        load: Callable[[], Any],
+        load_unaudited: Callable[[], Any] | None = None,
+    ):
+        if not isinstance(audited, Future):
+            known: Future[AuditedTokenizer | None] = Future()
+            known.set_result(audited)
+            audited = known
         object.__setattr__(self, "name_or_path", name_or_path)
-        object.__setattr__(self, "audited", audited)
+        object.__setattr__(self, "_audit", audited)
         object.__setattr__(self, "_native", native)
-        object.__setattr__(self, "eos_token", audited.eos_token)
-        object.__setattr__(self, "eos_token_id", audited.eos_token_id)
-        object.__setattr__(self, "pad_token", audited.pad_token)
-        object.__setattr__(self, "split_special_tokens", False)  # recorded with the default, as loaded
         object.__setattr__(self, "_load", load)
+        object.__setattr__(self, "_load_unaudited", load_unaudited or load)
         object.__setattr__(self, "_loaded", None)
+        if audited.done():
+            self.confirmed_audit()
+
+    def confirmed_audit(self) -> AuditedTokenizer | None:
+        """The snapshot's audit once its hash is done, its facts then served by the stand-in; ``None`` if the snapshot
+        has none. A hash that raised raises here."""
+        audited = self._audit.result()
+        if audited is not None and "audited" not in self.__dict__:
+            object.__setattr__(self, "eos_token", audited.eos_token)
+            object.__setattr__(self, "eos_token_id", audited.eos_token_id)
+            object.__setattr__(self, "pad_token", audited.pad_token)
+            object.__setattr__(self, "split_special_tokens", False)  # recorded with the default, as loaded
+            object.__setattr__(self, "audited", audited)  # last: its presence says the facts are set
+        return audited
 
     def native_encoder(self) -> Any | None:
-        """The checked gigatoken encoder once its build is done; ``None`` if gigatoken diverged or failed."""
-        return self._native.result()
+        """The checked gigatoken encoder once its build is done; ``None`` if gigatoken diverged or failed, or the
+        snapshot is not the audit's."""
+        return self._native.result() if self.confirmed_audit() is not None else None
 
     def materialize(self) -> Any:
         """The loaded tokenizer, loaded on first call."""
         if self._loaded is None:
+            load = self._load if self.confirmed_audit() is not None else self._load_unaudited
             restore_glibc_heap()  # padded for a bake that this use is not
-            object.__setattr__(self, "_loaded", self._load())
+            object.__setattr__(self, "_loaded", load())
         return self._loaded
 
     @property
@@ -150,15 +184,19 @@ class DeferredTokenizer:
         return type(self.materialize())
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("__") or name in ("_load", "_loaded", "_native"):
+        if name.startswith("__") or name in _OWN_ATTRIBUTES:
             raise AttributeError(name)
+        if name in _AUDITED_FACTS and self.confirmed_audit() is not None:
+            return self.__dict__[name]
         return getattr(self.materialize(), name)
 
     def __setattr__(self, name: str, value: Any) -> None:
         setattr(self.materialize(), name, value)
 
     def __len__(self) -> int:
-        return self.audited.length if self._loaded is None else len(self._loaded)
+        if self._loaded is None and (audited := self.confirmed_audit()) is not None:
+            return audited.length
+        return len(self.materialize())
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.materialize()(*args, **kwargs)

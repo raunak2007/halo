@@ -7,7 +7,7 @@ import logging
 import os
 import shutil
 import sys
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,7 +38,7 @@ from halo.model_loading.deferred_tokenizer import (
     find_audited_tokenizer,
     sole_installed_audit,
 )
-from halo.model_loading.early_text_encode import EarlyTextEncode, offer_early_text_encode
+from halo.model_loading.early_text_encode import EarlyTextEncode, offer_early_text_encode, take_early_text_encode
 from halo.model_loading.gigatoken_process import kept_strings, start_gigatoken_process
 from halo.model_loading.glibc_heap import pad_glibc_heap, restore_glibc_heap
 from halo.model_loading.tokenizer_backend import (
@@ -114,7 +114,18 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
     ):
         if (deferred := _defer_audited_tokenizer(config)) is not None:
             return deferred  # type: ignore[return-value]
-        start_gigatoken_process(config.model_name_or_path, config.text_field)
+        return _load_unaudited_tokenizer(config)
+    tokenizer = _load_hf_tokenizer(config)
+    send_gigatoken_probes(tokenizer)
+    _log_tokenizer(tokenizer)
+    return tokenizer
+
+
+def _load_unaudited_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
+    """A text bake's tokenizer from a snapshot with no usable audit: loaded, a gigatoken process building beside it.
+    An early encode offered for an audit the snapshot turned out not to have is withdrawn."""
+    take_early_text_encode(config.text_field)
+    start_gigatoken_process(config.model_name_or_path, config.text_field)
     tokenizer = _load_hf_tokenizer(config)
     send_gigatoken_probes(tokenizer)
     _log_tokenizer(tokenizer)
@@ -124,49 +135,83 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
 def _defer_audited_tokenizer(config: PreprocessingConfig) -> DeferredTokenizer | None:
     """A stand-in for an audited snapshot's tokenizer with no override, holding gigatoken's encoder, built with glibc's
     heap padded until the bake (on a thread where it can be); ``None`` if the snapshot is not audited or gigatoken,
-    built here, diverges from the audit. When a single audit is recorded under the installed libraries, its encoder
-    starts building on its thread before the snapshot is hashed, and is used only if the hash finds that audit."""
+    built here, diverges from the audit. When a single audit is recorded under the installed libraries, see
+    :func:`_defer_to_the_sole_audit`."""
     if config.trust_remote_code or config.pad_token or config.chat_template:
         return None
-    padded = False
-    early: tuple[AuditedTokenizer, Future[Any | None]] | None = None
     if (candidate := sole_installed_audit()) is not None and audited_gigatoken_builds_on_a_thread(candidate):
-        padded = pad_glibc_heap()
-        early = (candidate, start_audited_gigatoken(config.model_name_or_path, candidate))
+        return _defer_to_the_sole_audit(config, candidate)
     if (audited := find_audited_tokenizer(config.model_name_or_path)) is None:
-        if padded:
-            restore_glibc_heap()  # the early build, of another snapshot's audit, finishes unused
         return None
-    if early is not None and early[0] == audited:
-        native = early[1]
-    else:
-        padded = padded or pad_glibc_heap()
-        native = start_audited_gigatoken(config.model_name_or_path, audited)
+    padded = pad_glibc_heap()
+    native = start_audited_gigatoken(config.model_name_or_path, audited)
     if native.done() and native.result() is None:
         if padded:
             restore_glibc_heap()
         return None
     tokenizer = DeferredTokenizer(config.model_name_or_path, audited, native, lambda: _load_hf_tokenizer(config))
     _log_tokenizer(tokenizer)
-    if config.pack_sequences and config.append_eos and config.tokenizer_backend == "hf":
-        _offer_early_encode(tokenizer, config)
+    _offer_early_encode(config, audited, native)
     return tokenizer
 
 
-def _offer_early_encode(tokenizer: DeferredTokenizer, config: PreprocessingConfig) -> None:
-    """Let the dataset's load start the bake's encode of ``config.text_field`` as soon as it decodes the column."""
+def _defer_to_the_sole_audit(config: PreprocessingConfig, candidate: AuditedTokenizer) -> DeferredTokenizer:
+    """The stand-in for ``candidate``, the only audit any snapshot can match, returned at once: its encoder builds on
+    its thread and the snapshot is hashed on another while the dataset loads. Whatever first needs the audit (a fact
+    of the stand-in, its encoder, the bake) waits for the hash; a snapshot that is not ``candidate``'s then loads as
+    :func:`load_tokenizer` loads one with no audit, and the encoder and early encode go unused."""
+    pad_glibc_heap()
+    native = start_audited_gigatoken(config.model_name_or_path, candidate)
+    hashing = ThreadPoolExecutor(max_workers=1, thread_name_prefix="snapshot-hash")
+    audit = hashing.submit(_confirm_sole_audit, config.model_name_or_path, candidate)
+    hashing.shutdown(wait=False)  # its one task runs on; the thread ends with it
+    tokenizer = DeferredTokenizer(
+        config.model_name_or_path,
+        audit,
+        native,
+        lambda: _load_hf_tokenizer(config),
+        load_unaudited=lambda: _load_unaudited_tokenizer(config),
+    )
+    _offer_early_encode(config, candidate, native)
+    return tokenizer
+
+
+def _confirm_sole_audit(model_dir: str, candidate: AuditedTokenizer) -> AuditedTokenizer | None:
+    """``candidate`` if the snapshot in ``model_dir`` is its snapshot, logged as :func:`_log_tokenizer` logs the
+    stand-in; else ``None``."""
+    if find_audited_tokenizer(model_dir) != candidate:
+        return None
+    logger.info(f"Tokenizer vocab size: {candidate.length}")
+    logger.info(f"Pad token: {candidate.pad_token}")
+    logger.info(f"EOS token: {candidate.eos_token}")
+    return candidate
+
+
+@dataclass(frozen=True)
+class _RecordedSettings:
+    """The tokenizer settings every audit is recorded under, for an encode that does not wait on the snapshot's hash:
+    the bake takes that encode only once the hash finds the audit (and through the stand-in, with these settings)."""
+
+    split_special_tokens: bool = False
+
+
+def _offer_early_encode(config: PreprocessingConfig, audited: AuditedTokenizer, native: Future[Any | None]) -> None:
+    """Let the dataset's load start the bake's encode of ``config.text_field`` by ``native``'s encoder, built for
+    ``audited``, as soon as it decodes the column."""
+    if not (config.pack_sequences and config.append_eos and config.tokenizer_backend == "hf"):
+        return
     if config.train_on_completions_only or config.reasoning_effort_field:
         return
-    eos_id = tokenizer.audited.eos_token_id
+    eos_id = audited.eos_token_id
     threads = max(1, min(available_cpu_count(), os.cpu_count() or 1))
 
     def encode(column: pa.ChunkedArray) -> pa.ChunkedArray | None:
-        if (native := tokenizer.native_encoder()) is None:
+        if (built := native.result()) is None:
             return None
-        encoder = audited_gigatoken_encoder(tokenizer, native)
+        encoder = audited_gigatoken_encoder(_RecordedSettings(), built)  # type: ignore[arg-type]
         return encoder.encode_strings_with_eos(kept_strings(column), eos_id, threads)
 
-    offer_early_text_encode(EarlyTextEncode(config.text_field, tokenizer.native_encoder, eos_id, encode))
+    offer_early_text_encode(EarlyTextEncode(config.text_field, native.result, eos_id, encode))
 
 
 def _load_hf_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:

@@ -207,7 +207,7 @@ def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited
     pq.write_table(pa.table({"text": texts}), parquet_file)
     deferred = tool.load_tokenizer(_config(snapshot))
     assert type(deferred) is dt.DeferredTokenizer
-    assert early_text_encode.offered_encodes["text"].native == deferred.native_encoder
+    assert early_text_encode.offered_encodes["text"].native() is deferred.native_encoder()
     dataset = load_local_parquet(str(parquet_file))["train"]
     started = early_text_encode.offered_encodes["text"]
     assert started._thread is not None, "the load did not start the encode"
@@ -414,8 +414,9 @@ def test_the_sole_installed_audit_starts_building_before_the_snapshot_is_hashed(
 ):
     events = _record_builds(monkeypatch)
     deferred = tool.load_tokenizer(_config(snapshot))
-    assert events == [f"build {ranked.snapshot}", "hash"], "the build started after the hash, or twice"
+    assert events[0] == f"build {ranked.snapshot}", "the build started after the hash"
     rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert events == [f"build {ranked.snapshot}", "hash"], "the build started twice, or the hash did not run"
     assert deferred._loaded is None
     loaded = AutoTokenizer.from_pretrained(snapshot)
     assert rows["input_ids"] == [
@@ -423,20 +424,113 @@ def test_the_sole_installed_audit_starts_building_before_the_snapshot_is_hashed(
     ]
 
 
-@needs_patched_extension
-def test_an_early_build_for_another_snapshot_is_dropped_and_the_tokenizer_loaded(
-    snapshot, ranked, tmp_path, monkeypatch
-):
+def _other_snapshot(snapshot: Path, tmp_path: Path) -> Path:
+    """A snapshot no audit records, whose tokenizer's EOS token is not the audited one's."""
     other = tmp_path / "other"
     shutil.copytree(snapshot, other)
-    (other / "added_tokens.json").write_text("{}")
+    config = json.loads((other / "tokenizer_config.json").read_text())
+    config["eos_token"] = "<|endoftext|>"
+    (other / "tokenizer_config.json").write_text(json.dumps(config))
+    return other
+
+
+@needs_patched_extension
+def test_an_early_build_for_another_snapshot_is_dropped_and_the_tokenizer_loaded(
+    snapshot, ranked, dataset, tmp_path, monkeypatch
+):
+    other = _other_snapshot(snapshot, tmp_path)
     events = _record_builds(monkeypatch)
-    restored = []
-    monkeypatch.setattr(tool, "restore_glibc_heap", lambda: restored.append(True))
-    monkeypatch.setattr(tool, "pad_glibc_heap", lambda: True)
+    processes = []
+    monkeypatch.setattr(tool, "start_gigatoken_process", lambda *args: processes.append(args))
     tokenizer = tool.load_tokenizer(_config(other))
-    assert type(tokenizer) is not dt.DeferredTokenizer
-    assert events == [f"build {ranked.snapshot}", "hash"] and restored == [True]
+    rows = tokenize_dataset(dataset, tokenizer, _config(other), "train")
+    assert events == [f"build {ranked.snapshot}", "hash"]
+    assert tokenizer.native_encoder() is None and tokenizer._loaded is not None
+    assert processes == [(str(other), "text")], "the snapshot did not load as an unaudited one"
+    assert "text" not in early_text_encode.offered_encodes
+    expected = tokenize_dataset(dataset, AutoTokenizer.from_pretrained(other), _config(other), "train")
+    assert rows["input_ids"] == expected["input_ids"]
+
+
+def _gate_the_hash(monkeypatch) -> threading.Event:
+    """Hold each snapshot hash ``load_tokenizer`` starts until the returned event is set."""
+    gate = threading.Event()
+    find = tool.find_audited_tokenizer
+
+    def held(model_dir):
+        assert gate.wait(30), "the hash was never let through"
+        return find(model_dir)
+
+    monkeypatch.setattr(tool, "find_audited_tokenizer", held)
+    return gate
+
+
+@needs_patched_extension
+def test_the_load_returns_before_the_snapshot_is_hashed_and_the_bake_waits_for_it(
+    snapshot, ranked, dataset, monkeypatch
+):
+    gate = _gate_the_hash(monkeypatch)
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert type(deferred) is dt.DeferredTokenizer
+    assert not deferred._audit.done(), "the load waited for the hash"
+    baked = []
+    bake = threading.Thread(target=lambda: baked.append(tokenize_dataset(dataset, deferred, _config(snapshot))))
+    bake.start()
+    bake.join(0.3)
+    assert bake.is_alive() and not baked, "the bake went ahead of the hash"
+    gate.set()
+    bake.join(60)
+    assert deferred._loaded is None, "the bake loaded the tokenizer"
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    assert baked[0]["input_ids"] == [
+        ids + [loaded.eos_token_id] for ids in loaded([t for t in dataset["text"] if t])["input_ids"]
+    ]
+
+
+@needs_patched_extension
+@pytest.mark.parametrize("audited_snapshot", [True, False])
+def test_a_fact_read_before_the_hash_is_done_is_the_snapshots_own(
+    snapshot, ranked, tmp_path, monkeypatch, audited_snapshot
+):
+    model_dir = snapshot if audited_snapshot else _other_snapshot(snapshot, tmp_path)
+    monkeypatch.setattr(tool, "start_gigatoken_process", lambda *args: None)
+    gate = _gate_the_hash(monkeypatch)
+    deferred = tool.load_tokenizer(_config(model_dir))
+    read = []
+
+    def facts():
+        read.append(
+            (
+                len(deferred),
+                deferred.eos_token,
+                deferred.eos_token_id,
+                deferred.pad_token,
+                deferred.split_special_tokens,
+            )
+        )
+
+    reader = threading.Thread(target=facts)
+    reader.start()
+    reader.join(0.3)
+    assert reader.is_alive() and not read, "a fact was served before the hash was done"
+    gate.set()
+    reader.join(60)
+    loaded = AutoTokenizer.from_pretrained(model_dir)
+    assert read == [(len(loaded), loaded.eos_token, loaded.eos_token_id, loaded.pad_token or loaded.eos_token, False)]
+    assert (deferred._loaded is None) is audited_snapshot
+    if not audited_snapshot:
+        assert loaded.eos_token != ranked.eos_token, "the other snapshot does not tell the facts apart"
+
+
+@needs_patched_extension
+def test_a_hash_that_fails_fails_the_bake(snapshot, ranked, dataset, monkeypatch):
+    def failed(model_dir):
+        raise OSError("unreadable snapshot")
+
+    monkeypatch.setattr(tool, "find_audited_tokenizer", failed)
+    deferred = tool.load_tokenizer(_config(snapshot))
+    with pytest.raises(OSError, match="unreadable snapshot"):
+        tokenize_dataset(dataset, deferred, _config(snapshot), "train")
 
 
 def test_several_audits_under_the_installed_libraries_start_no_early_build(snapshot, ranked, monkeypatch):
