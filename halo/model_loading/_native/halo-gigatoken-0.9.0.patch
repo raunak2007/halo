@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
 --- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-08 04:16:11
++++ ./Cargo.lock	2026-12-08 04:20:48
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -11,7 +11,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
 --- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-08 04:16:11
++++ ./Cargo.toml	2026-12-08 04:20:48
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -22,7 +22,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
 --- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-08 04:16:11
++++ ./pyproject.toml	2026-12-08 04:20:48
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -43,7 +43,7 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 --- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-08 04:16:11
++++ ./src/batch.rs	2026-12-08 04:20:48
 @@ -612,6 +612,198 @@
      }
  }
@@ -245,7 +245,7 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
 diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
 --- ../gigatoken-0.9.0/src/bpe/mod.rs	2006-07-23 21:21:28
-+++ ./src/bpe/mod.rs	2026-12-08 04:16:12
++++ ./src/bpe/mod.rs	2026-12-08 04:20:48
 @@ -159,6 +159,37 @@
          byte_remapping: Option<&ByteRemapping>,
          vocab_len: usize,
@@ -318,7 +318,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
              }
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
 --- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-08 04:16:12
++++ ./src/bpe/pretoken_cache.rs	2026-12-08 04:20:48
 @@ -344,6 +344,38 @@
          self.len
      }
@@ -360,7 +360,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 --- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-08 04:16:12
++++ ./src/bpe/tiktoken.rs	2026-12-08 04:20:48
 @@ -319,6 +319,22 @@
              &mut token_arena,
              0,
@@ -697,7 +697,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-08 04:16:12
++++ ./src/lib.rs	2026-12-08 04:20:48
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -898,7 +898,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
 --- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 04:16:12
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 04:20:48
 @@ -63,8 +63,143 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -1047,8 +1047,8 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      let config: TokenizerConfigJson = sonic_rs::from_slice(
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-08 04:16:12
-@@ -0,0 +1,398 @@
++++ ./src/parquet_pages.rs	2026-12-08 04:20:48
+@@ -0,0 +1,500 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
 +//! exactly its uncompressed size less its definition levels and one 4-byte length per value, and the levels' length
@@ -1346,82 +1346,54 @@ diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +    })
 +}
 +
-+/// The chunk's values as Arrow string offsets (rows + 1, from 0) and values; `None` where the pages are not ones this
-+/// decodes (see the module doc).
-+pub(crate) fn decode_string_pages(
++enum Plan {
++    Plain(usize),
++    Dictionary(Vec<u32>),
++}
++
++/// Whether the dictionary-index pages planned in `planned` together use each of the dictionary's `entries` exactly
++/// once, so that their values take exactly the dictionary page's values, before the dictionary is decoded.
++fn uses_each_entry_once(planned: &[(Plan, usize)], entries: usize) -> bool {
++    let mut seen = vec![false; entries];
++    let mut count = 0usize;
++    for (plan, _) in planned {
++        if let Plan::Dictionary(indices) = plan {
++            for &index in indices {
++                match seen.get_mut(index as usize) {
++                    Some(used) if !*used => *used = true,
++                    _ => return false,
++                }
++                count += 1;
++            }
++        }
++    }
++    count == entries
++}
++
++/// Each planned page's values written into `values`, in page order from its first byte, and their end offsets,
++/// counted from `start`, into `ends`, on rayon's threads; whether every page wrote exactly its planned bytes.
++#[allow(clippy::too_many_arguments)]
++fn write_pages(
 +    data: &[u8],
-+    pages: &[PageSpec],
 +    codec: i32,
 +    definition_levels: bool,
-+) -> Option<(Vec<i32>, Vec<u8>)> {
-+    let (dictionary, entries, data_pages) = match pages.first() {
-+        Some(page) if page.kind == 0 => {
-+            let buf = decompress(codec, page_bytes(data, page)?, page.uncompressed)?;
-+            let mut entries = Vec::with_capacity(page.values);
-+            plain_strings(&buf, 0, page.values, &mut entries)?;
-+            (buf, entries, &pages[1..])
-+        }
-+        _ => (Vec::new(), Vec::new(), pages),
-+    };
-+    if data_pages.is_empty() || data_pages.iter().any(|page| page.kind != 1 && page.kind != 2) {
-+        return None;
-+    }
-+    // Plan: each PLAIN page's values start and size from its first bytes alone; dictionary-index pages (a few, at the
-+    // start of a chunk whose dictionary filled up) are decoded here in full, as their size depends on the indices.
-+    enum Plan {
-+        Plain(usize),
-+        Dictionary(Vec<u32>),
-+    }
-+    let planned: Vec<(Plan, usize)> = data_pages
-+        .par_iter()
-+        .map(|page| {
-+            let input = page_bytes(data, page)?;
-+            if page.kind == 1 {
-+                let at = levels_length(codec, input, definition_levels)?;
-+                let total = page.uncompressed.checked_sub(at)?.checked_sub(page.values.checked_mul(4)?)?;
-+                Some((Plan::Plain(at), total))
-+            } else {
-+                let buf = decompress(codec, input, page.uncompressed)?;
-+                let at = if definition_levels {
-+                    let length = u32::from_le_bytes(buf.get(0..4)?.try_into().ok()?) as usize;
-+                    if !levels_all_one(buf.get(4..4usize.checked_add(length)?)?, page.values)? {
-+                        return None;
-+                    }
-+                    4 + length
-+                } else {
-+                    0
-+                };
-+                let bit_width = *buf.get(at)? as u32;
-+                let mut indices = Vec::with_capacity(page.values);
-+                hybrid(buf.get(at + 1..)?, bit_width, page.values, &mut indices)?;
-+                let mut total = 0usize;
-+                for &index in &indices {
-+                    total += entries.get(index as usize)?.1 as usize;
-+                }
-+                Some((Plan::Dictionary(indices), total))
-+            }
-+        })
-+        .collect::<Option<Vec<_>>>()?;
-+    let rows: usize = data_pages.iter().map(|page| page.values).sum();
-+    let total: usize = planned.iter().map(|(_, bytes)| bytes).sum();
-+    if total > i32::MAX as usize {
-+        return None;
-+    }
-+    let mut values: Vec<u8> = Vec::with_capacity(total);
-+    crate::bpe::madvise_hugepage(values.as_mut_ptr(), total);
-+    let mut offsets = vec![0i32; rows + 1];
++    planned: &[(Plan, usize)],
++    pages: &[PageSpec],
++    values: &mut [std::mem::MaybeUninit<u8>],
++    ends: &mut [i32],
++    start: usize,
++    dictionary: &[u8],
++    entries: &[(u32, u32)],
++) -> bool {
 +    let mut jobs = Vec::with_capacity(planned.len());
-+    {
-+        let (mut rest_values, mut rest_offsets, mut start) =
-+            (&mut values.spare_capacity_mut()[..total], &mut offsets[1..], 0usize);
-+        for ((plan, bytes), page) in planned.iter().zip(data_pages) {
-+            let (head_values, tail_values) = rest_values.split_at_mut(*bytes);
-+            let (head_offsets, tail_offsets) = rest_offsets.split_at_mut(page.values);
-+            jobs.push((plan, page, head_values, head_offsets, start));
-+            (rest_values, rest_offsets, start) = (tail_values, tail_offsets, start + bytes);
-+        }
++    let (mut rest_values, mut rest_offsets, mut start) = (values, ends, start);
++    for ((plan, bytes), page) in planned.iter().zip(pages) {
++        let (head_values, tail_values) = rest_values.split_at_mut(*bytes);
++        let (head_offsets, tail_offsets) = rest_offsets.split_at_mut(page.values);
++        jobs.push((plan, page, head_values, head_offsets, start));
++        (rest_values, rest_offsets, start) = (tail_values, tail_offsets, start + bytes);
 +    }
-+    let ok = jobs.into_par_iter().all(|(plan, page, out, ends, start)| match plan {
++    jobs.into_par_iter().all(|(plan, page, out, ends, start)| match plan {
 +        Plan::Plain(at) => plain_page(data, page, codec, definition_levels, *at, out, ends, start).is_some(),
 +        Plan::Dictionary(indices) => {
 +            let mut written = 0usize;
@@ -1437,7 +1409,138 @@ diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +            }
 +            written == out.len()
 +        }
-+    });
++    })
++}
++
++/// An output of `total` value bytes and `rows` + 1 offsets (the first 0), its values not yet written.
++fn output(total: usize, rows: usize) -> Option<(Vec<u8>, Vec<i32>)> {
++    if total > i32::MAX as usize {
++        return None;
++    }
++    let mut values: Vec<u8> = Vec::with_capacity(total);
++    crate::bpe::madvise_hugepage(values.as_mut_ptr(), total);
++    Some((values, vec![0i32; rows + 1]))
++}
++
++/// The chunk's values as Arrow string offsets (rows + 1, from 0) and values; `None` where the pages are not ones this
++/// decodes (see the module doc). The dictionary page decodes as one job beside the plan and the PLAIN pages: only the
++/// dictionary-index pages wait for it, where their values' size is known without it (they lead the chunk and use each
++/// entry once, as when the dictionary fills up within them); otherwise every page waits for it.
++pub(crate) fn decode_string_pages(
++    data: &[u8],
++    pages: &[PageSpec],
++    codec: i32,
++    definition_levels: bool,
++) -> Option<(Vec<i32>, Vec<u8>)> {
++    let (dictionary_page, data_pages) = match pages.first() {
++        Some(page) if page.kind == 0 => (Some(page), &pages[1..]),
++        _ => (None, pages),
++    };
++    if data_pages.is_empty() || data_pages.iter().any(|page| page.kind != 1 && page.kind != 2) {
++        return None;
++    }
++    let rows: usize = data_pages.iter().map(|page| page.values).sum();
++    let decode_dictionary = || match dictionary_page {
++        Some(page) => {
++            let buf = decompress(codec, page_bytes(data, page)?, page.uncompressed)?;
++            let mut entries = Vec::with_capacity(page.values);
++            plain_strings(&buf, 0, page.values, &mut entries)?;
++            Some((buf, entries))
++        }
++        None => Some((Vec::new(), Vec::new())),
++    };
++    // Plan: each PLAIN page's values start and size from its first bytes alone; dictionary-index pages (a few, at the
++    // start of a chunk whose dictionary filled up) are decoded here in full, their size summed once the dictionary is.
++    let plan_and_write_plain = || {
++        let planned: Vec<(Plan, usize)> = data_pages
++            .par_iter()
++            .map(|page| {
++                let input = page_bytes(data, page)?;
++                if page.kind == 1 {
++                    let at = levels_length(codec, input, definition_levels)?;
++                    let total = page.uncompressed.checked_sub(at)?.checked_sub(page.values.checked_mul(4)?)?;
++                    Some((Plan::Plain(at), total))
++                } else {
++                    let buf = decompress(codec, input, page.uncompressed)?;
++                    let at = if definition_levels {
++                        let length = u32::from_le_bytes(buf.get(0..4)?.try_into().ok()?) as usize;
++                        if !levels_all_one(buf.get(4..4usize.checked_add(length)?)?, page.values)? {
++                            return None;
++                        }
++                        4 + length
++                    } else {
++                        0
++                    };
++                    let bit_width = *buf.get(at)? as u32;
++                    let mut indices = Vec::with_capacity(page.values);
++                    hybrid(buf.get(at + 1..)?, bit_width, page.values, &mut indices)?;
++                    Some((Plan::Dictionary(indices), 0))
++                }
++            })
++            .collect::<Option<Vec<_>>>()?;
++        let lead = planned.iter().take_while(|(plan, _)| matches!(plan, Plan::Dictionary(_))).count();
++        let lead_bytes = match dictionary_page {
++            _ if planned[lead..].iter().any(|(plan, _)| matches!(plan, Plan::Dictionary(_))) => None,
++            _ if lead == 0 => Some(0),
++            Some(page) if uses_each_entry_once(&planned[..lead], page.values) => {
++                page.uncompressed.checked_sub(page.values.checked_mul(4)?)
++            }
++            _ => None,
++        };
++        let Some(lead_bytes) = lead_bytes else {
++            return Some((planned, None));
++        };
++        let total = lead_bytes.checked_add(planned[lead..].iter().map(|(_, bytes)| bytes).sum())?;
++        let (mut values, mut offsets) = output(total, rows)?;
++        let lead_rows: usize = data_pages[..lead].iter().map(|page| page.values).sum();
++        let ok = write_pages(
++            data,
++            codec,
++            definition_levels,
++            &planned[lead..],
++            &data_pages[lead..],
++            &mut values.spare_capacity_mut()[lead_bytes..total],
++            &mut offsets[1 + lead_rows..],
++            lead_bytes,
++            &[],
++            &[],
++        );
++        ok.then_some((planned, Some((values, offsets, lead, lead_bytes, total))))
++    };
++    let (dictionary, planned) = rayon::join(decode_dictionary, plan_and_write_plain);
++    let (dictionary, entries) = dictionary?;
++    let (mut planned, written) = planned?;
++    planned.par_iter_mut().try_for_each(|(plan, bytes)| {
++        if let Plan::Dictionary(indices) = plan {
++            for &index in indices.iter() {
++                *bytes += entries.get(index as usize)?.1 as usize;
++            }
++        }
++        Some(())
++    })?;
++    let (mut values, mut offsets, lead, lead_bytes, total) = match written {
++        Some(written) => written,
++        None => {
++            let total: usize = planned.iter().map(|(_, bytes)| bytes).sum();
++            let (values, offsets) = output(total, rows)?;
++            (values, offsets, data_pages.len(), total, total)
++        }
++    };
++    if planned[..lead].iter().map(|(_, bytes)| bytes).sum::<usize>() != lead_bytes {
++        return None;
++    }
++    let ok = write_pages(
++        data,
++        codec,
++        definition_levels,
++        &planned[..lead],
++        &data_pages[..lead],
++        &mut values.spare_capacity_mut()[..lead_bytes],
++        &mut offsets[1..],
++        0,
++        &dictionary,
++        &entries,
++    );
 +    if !ok {
 +        return None;
 +    }
@@ -1446,4 +1549,3 @@ diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +    unsafe { values.set_len(total) };
 +    Some((offsets, values))
 +}
-+
