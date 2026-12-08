@@ -6,6 +6,7 @@ import os
 import pickle
 import uuid
 from collections.abc import Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -72,10 +73,11 @@ _UNDECLARED = object()
 _WINDOWED_COLUMN_BYTES = 32 << 20
 
 
-def _read_row_group(path: str, parquet: pq.ParquetFile, index: int) -> pa.Table:
+def _read_row_group(path: str, parquet: pq.ParquetFile, index: int, reserve: int = 0) -> pa.Table:
     """Row group ``index`` as ``read_row_group`` gives it, its large flat string columns decoded in page windows on
-    several threads (pyarrow decodes one column chunk on one thread), the rest the ordinary way."""
-    threads = max(1, min(available_cpu_count(), os.cpu_count() or 1) - get_running_native_builds())
+    several threads (pyarrow decodes one column chunk on one thread), the rest the ordinary way; at least ``reserve``
+    CPUs are left to native builds."""
+    threads = max(1, min(available_cpu_count(), os.cpu_count() or 1) - max(reserve, get_running_native_builds()))
     group = parquet.metadata.row_group(index)
     leaves = {group.column(leaf).path_in_schema: leaf for leaf in range(group.num_columns)}
     schema = parquet.schema_arrow
@@ -101,13 +103,54 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int) -> pa.Table:
     return pa.Table.from_arrays(columns, schema=schema)
 
 
-def _load_for_early_encode(path: str, cache_file: str) -> Dataset | None:
+# Decodes of a local Parquet file's one row group started ahead of its load, by the file's identity (path, size,
+# modification time): see prefetch_local_parquet.
+_prefetched: dict[str, Future[pa.Table | None]] = {}
+
+
+def _parquet_identity(path: str) -> str:
+    stat = os.stat(path)
+    return f"{os.path.realpath(path)}|{stat.st_size}|{stat.st_mtime_ns}|{pa.__version__}"
+
+
+def prefetch_local_parquet(path: str) -> None:
+    """Start decoding the one row group of the local Parquet file ``path`` on a thread, leaving a CPU to native
+    builds, for :func:`load_local_parquet` to take in place of decoding it then; nothing for any other path. A
+    caller starts it before work the decode does not depend on, such as loading the tokenizer."""
+    if not path.endswith(".parquet") or not os.path.isfile(path):
+        return
+    identity = _parquet_identity(path)
+
+    def decode() -> pa.Table | None:
+        parquet = pq.ParquetFile(path)
+        return _read_row_group(path, parquet, 0, reserve=1) if parquet.num_row_groups == 1 else None
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-prefetch")
+    _prefetched[identity] = pool.submit(decode)
+    pool.shutdown(wait=False)
+
+
+def _take_prefetched(identity: str) -> pa.Table | None:
+    """The prefetched decode of the file with ``identity``, waited for; ``None`` if none was started or it failed."""
+    if (future := _prefetched.pop(identity, None)) is None:
+        return None
+    try:
+        return future.result()
+    except Exception as error:  # the load decodes the file itself
+        logger.debug(f"prefetch of {identity} failed ({error})")
+        return None
+
+
+def _load_for_early_encode(path: str, cache_file: str, identity: str) -> Dataset | None:
     """The file's one row group in memory, each offered encode of one of its string columns started on it, keyed as
-    the dataset read from ``cache_file`` would be; ``None`` unless the file has one row group and such a column."""
+    the dataset read from ``cache_file`` would be; ``None`` unless the file has one row group and such a column. A
+    decode prefetched for the file as it is now is taken in place of decoding it here."""
     parquet = pq.ParquetFile(path)
     if parquet.num_row_groups != 1 or not wants_early_text_encode(parquet.schema_arrow):
         return None
-    group = _read_row_group(path, parquet, 0)
+    group = _take_prefetched(identity)
+    if group is None or group.schema != parquet.schema_arrow:
+        group = _read_row_group(path, parquet, 0)
     start_early_text_encodes(None, group)
     dataset = Dataset(InMemoryTable(group), fingerprint=hashlib.sha256(cache_file.encode()).hexdigest()[:16])
     # The key rank_stable_dataset_id gives a dataset read from cache_file, so caches derived from it are named alike.
@@ -126,12 +169,12 @@ def load_local_parquet(path: str) -> DatasetDict:
     in this process, see ``early_text_encode``) is instead kept in memory as decoded, the encode started on it: the
     whole file is decoded in memory either way, and copying it into the cache file slowed the encode running beside
     the write. The dataset is keyed as the cache file would key it."""
-    stat = os.stat(path)
-    identity = f"{os.path.realpath(path)}|{stat.st_size}|{stat.st_mtime_ns}|{pa.__version__}"
+    identity = _parquet_identity(path)
     cache_dir = datasets_cache_dir()
     cache_file = os.path.join(cache_dir, f"halo-parquet-{hashlib.sha256(identity.encode()).hexdigest()[:16]}.arrow")
-    if (in_memory := _load_for_early_encode(path, cache_file)) is not None:
+    if (in_memory := _load_for_early_encode(path, cache_file, identity)) is not None:
         return DatasetDict({"train": in_memory})
+    _prefetched.pop(identity, None)  # a prefetch this load does not take is dropped
     if not os.path.exists(cache_file):
         os.makedirs(cache_dir, exist_ok=True)
         parquet = pq.ParquetFile(path)
