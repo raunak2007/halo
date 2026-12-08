@@ -1,29 +1,29 @@
 {
-  "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd": {
-    "encoder_tables": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tables",
-    "encoder_tables_sha256": "d9e91777af5a55ec7fe647306883b56cbdde9fe718a56dc2ebebd88b2d5aab46",
-    "eos_token": "<|im_end|>",
-    "eos_token_id": 151645,
-    "length": 151669,
+  "3e4830c5c22d9cc22b9b379e06fea49040e9df4598f2df8ce00b3a2ea757d27e": {
+    "encoder_tables": null,
+    "encoder_tables_sha256": null,
+    "eos_token": "<eos>",
+    "eos_token_id": 1,
+    "length": 262144,
     "libraries": {
       "gigatoken": "0.9.0",
       "tokenizers": "0.23.1",
       "transformers": "5.24.1"
     },
-    "merge_pairs": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.pairs",
-    "merge_pairs_sha256": "a81974dd273a6e631d9300b2d242d179841c1e0c543735d4eec6cae6165506e9",
-    "pad_token": "<|endoftext|>",
-    "probe_ids_sha256": "45f770709d6e6a11c4e7a975ebc25f27121385dc38ee7e904508c903d93c5084",
+    "merge_pairs": null,
+    "merge_pairs_sha256": null,
+    "pad_token": "<pad>",
+    "probe_ids_sha256": "14e1f00d721f91c5a6c6da23b5aa5866bc48e26e03f78685507520c8414ec17c",
     "probes": [
       "The quick brown fox jumps over the lazy dog. 12345",
       "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥",
       "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
-      "<|im_end|> text between <|endoftext|> text between <|im_start|> text between <|object_ref_start|> text between <|object_ref_end|> text between <|box_start|> text between <|box_end|> text between <|quad_start|>",
-      "<|im_start|>user\nbackend probe?<|im_end|>\n<|im_start|>assistant\nbackend probe.<|im_end|>\n"
+      "<bos> text between <eos> text between <unk> text between <pad> text between <mask> text between <|audio|> text between <|audio> text between <|image>",
+      "<bos><|turn>user\nbackend probe?<turn|>\n<|turn>model\nbackend probe.<turn|>\n"
     ],
-    "ranks": "681bee81a3c60fdeba7ea949afe3e90e292b3dae4fd1bf4000db505369450fdd.tiktoken",
-    "ranks_scheme": "qwen2",
-    "ranks_sha256": "b2b1b8dfb5cc5f024bafc373121c6aba3f66f9a5a0269e243470a1de16a33186",
-    "tokenizer_class": "Qwen2Tokenizer"
+    "ranks": null,
+    "ranks_scheme": null,
+    "ranks_sha256": null,
+    "tokenizer_class": "GemmaTokenizer"
   }
 }

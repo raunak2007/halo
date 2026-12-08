@@ -23,6 +23,5 @@ slot for slot, as the rank-file build; this one was checked to give that build's
 devbench FineWeb sample, and the audit script records one only after its encoder has the rank-file build's seed
 state and gives the rank file's ids on every audited text.
 
-`681bee81….tiktoken` comes from the `tokenizer.json` of
-[Qwen/Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) at revision
-`cdbee75f17c01a7cc42f958dc650907174af0554`, released by the Qwen team under the Apache License 2.0.
+This branch's audited snapshot, of [google/gemma-4-26B-A4B-it](https://huggingface.co/google/gemma-4-26B-A4B-it) at revision `4d7ae4984b7db7de8f8457170b3f1a419ee76d52`, has no rank file: it is a SentencePiece-style BPE with byte fallback, not a byte-level BPE, so it has no tiktoken rank form, so the
+encoder is built from the snapshot's own `tokenizer.json`.
