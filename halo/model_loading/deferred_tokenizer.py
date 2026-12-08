@@ -141,17 +141,18 @@ class DeferredTokenizer:
         load: Callable[[], Any],
         load_unaudited: Callable[[], Any] | None = None,
     ):
-        if not isinstance(audited, Future):
-            known: Future[AuditedTokenizer | None] = Future()
-            known.set_result(audited)
-            audited = known
+        known = not isinstance(audited, Future)
+        if known:
+            future: Future[AuditedTokenizer | None] = Future()
+            future.set_result(audited)
+            audited = future
         object.__setattr__(self, "name_or_path", name_or_path)
         object.__setattr__(self, "_audit", audited)
         object.__setattr__(self, "_native", native)
         object.__setattr__(self, "_load", load)
         object.__setattr__(self, "_load_unaudited", load_unaudited or load)
         object.__setattr__(self, "_loaded", None)
-        if audited.done():
+        if known:  # a pending hash is never joined here, done or not: whatever needs the audit joins it
             self.confirmed_audit()
 
     def confirmed_audit(self) -> AuditedTokenizer | None:
