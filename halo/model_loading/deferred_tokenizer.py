@@ -71,9 +71,21 @@ def snapshot_sha256(model_dir: str | Path) -> str | None:
         return None
     files = sorted(path for path in root.iterdir() if path.is_file() and not path.name.endswith(_WEIGHT_SUFFIXES))
     with ThreadPoolExecutor(max_workers=max(1, len(files))) as pool:
-        digests = list(pool.map(lambda path: hashlib.sha256(path.read_bytes()).hexdigest(), files))
+        digests = list(pool.map(_file_sha256, files))
     joined = "".join(f"{path.name}\0{digest}\n" for path, digest in zip(files, digests, strict=True))
     return hashlib.sha256(joined.encode()).hexdigest()
+
+
+def _file_sha256(path: Path) -> str:
+    """sha256 of the file at ``path``, read in blocks into one buffer: reading an 11 MB tokenizer.json whole into fresh
+    memory cost more than hashing it, in a process that has not yet touched that much memory."""
+    digest = hashlib.sha256()
+    block = bytearray(1 << 20)
+    view = memoryview(block)
+    with path.open("rb", buffering=0) as file:
+        while read := file.readinto(block):
+            digest.update(view[:read])
+    return digest.hexdigest()
 
 
 def installed_libraries() -> dict[str, str]:

@@ -82,6 +82,21 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int, reserve: int
     leaves = {group.column(leaf).path_in_schema: leaf for leaf in range(group.num_columns)}
     schema = parquet.schema_arrow
     windowed = {}
+    # The other columns, decoded by pyarrow on a thread of their own while the windows decode the large string ones:
+    # they are few and small, and decoded after the windows they held back an encode waiting on the whole group.
+    rest = [
+        field.name
+        for field in schema
+        if field.type != pa.string()
+        or field.name not in leaves
+        or group.column(leaves[field.name]).total_compressed_size < _WINDOWED_COLUMN_BYTES
+    ]
+    others: Future[pa.Table] | None = None
+    if threads > 1 and rest and len(rest) < len(schema.names):
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-other-columns")
+        # A reader of its own: one ParquetFile is not read from two threads at once.
+        others = pool.submit(lambda: pq.ParquetFile(path).read_row_group(index, columns=rest, use_threads=True))
+        pool.shutdown(wait=False)
     if threads > 1:
         with pa.memory_map(path) as mapped:
             source = mapped.read_buffer()
@@ -96,10 +111,17 @@ def _read_row_group(path: str, parquet: pq.ParquetFile, index: int, reserve: int
                 except ValueError as error:
                     logger.debug(f"{path}: column {field.name} read whole ({error})")
     if not windowed:
+        if others is not None:
+            others.result()  # its thread finishes before the whole group is read again
         return parquet.read_row_group(index, use_threads=True)
     rest = [name for name in schema.names if name not in windowed]
-    others = parquet.read_row_group(index, columns=rest, use_threads=True) if rest else None
-    columns = [windowed[name] if name in windowed else others.column(name) for name in schema.names]
+    if others is not None and set(rest) == set(others.result().column_names):
+        table = others.result()
+    else:
+        if others is not None:
+            others.result()
+        table = parquet.read_row_group(index, columns=rest, use_threads=True) if rest else None
+    columns = [windowed[name] if name in windowed else table.column(name) for name in schema.names]
     return pa.Table.from_arrays(columns, schema=schema)
 
 
