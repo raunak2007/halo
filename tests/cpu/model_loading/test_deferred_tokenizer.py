@@ -21,6 +21,7 @@ from halo.data.pipeline.map_cache_key import rank_stable_dataset_id
 from halo.data.preprocessed import prepare_dataset_tool as tool
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.tokenization import tokenize_dataset
+from halo.data.sources import loading
 from halo.data.sources.loading import load_local_parquet
 from halo.model_loading import deferred_tokenizer as dt
 from halo.model_loading import early_text_encode, glibc_heap
@@ -226,6 +227,68 @@ def test_the_load_starts_the_bake_encode_and_the_bake_takes_it(snapshot, audited
     assert "text" not in early_text_encode.offered_encodes
     loaded = AutoTokenizer.from_pretrained(snapshot)
     assert rows["input_ids"] == [ids + [loaded.eos_token_id] for ids in loaded([t for t in texts if t])["input_ids"]]
+
+
+def _count_decodes(monkeypatch) -> list[str]:
+    """Log each row-group decode the loader runs, by who ran it."""
+    calls: list[str] = []
+    read = loading._read_row_group
+
+    def counted(path, parquet, index, reserve=0):
+        calls.append("prefetch" if reserve else "load")
+        return read(path, parquet, index, reserve)
+
+    monkeypatch.setattr(loading, "_read_row_group", counted)
+    return calls
+
+
+def test_a_prefetched_decode_is_taken_by_the_load_and_gives_the_same_dataset(snapshot, audited, tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    texts = ["Hello world.", "", "Second doc, with numbers 12345.", "Ünïcodé — 🚀"] * 50
+    parquet_file = tmp_path / "texts.parquet"
+    pq.write_table(pa.table({"text": texts, "n": list(range(len(texts)))}), parquet_file)
+    calls = _count_decodes(monkeypatch)
+    loading.prefetch_local_parquet(str(parquet_file))
+    deferred = tool.load_tokenizer(_config(snapshot))
+    dataset = load_local_parquet(str(parquet_file))["train"]
+    assert calls == ["prefetch"], "the load decoded the file again"
+    assert not loading._prefetched
+    offered, early_text_encode.offered_encodes = early_text_encode.offered_encodes, {}
+    from_file = load_local_parquet(str(parquet_file))["train"]
+    early_text_encode.offered_encodes = offered
+    assert dataset.data.table.equals(from_file.data.table)
+    assert rank_stable_dataset_id(dataset) == rank_stable_dataset_id(from_file)
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    assert rows["input_ids"] == [ids + [loaded.eos_token_id] for ids in loaded([t for t in texts if t])["input_ids"]]
+
+
+def test_a_prefetch_of_a_file_changed_since_is_not_taken(snapshot, audited, tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    parquet_file = tmp_path / "texts.parquet"
+    pq.write_table(pa.table({"text": ["old text"] * 10}), parquet_file)
+    calls = _count_decodes(monkeypatch)
+    loading.prefetch_local_parquet(str(parquet_file))
+    next(iter(loading._prefetched.values())).result()
+    pq.write_table(pa.table({"text": ["new text, longer than the old"] * 12}), parquet_file)
+    tool.load_tokenizer(_config(snapshot))
+    dataset = load_local_parquet(str(parquet_file))["train"]
+    assert calls == ["prefetch", "load"]
+    assert dataset["text"] == ["new text, longer than the old"] * 12
+    assert not loading._prefetched or all(f.done() for f in loading._prefetched.values())
+
+
+def test_a_prefetch_the_load_does_not_take_is_dropped(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
+    parquet_file = tmp_path / "texts.parquet"
+    pq.write_table(pa.table({"text": ["some text"] * 10}), parquet_file)
+    loading.prefetch_local_parquet(str(parquet_file))
+    loading.prefetch_local_parquet(str(tmp_path / "absent.parquet"))
+    loading.prefetch_local_parquet(str(tmp_path))
+    assert len(loading._prefetched) == 1
+    dataset = load_local_parquet(str(parquet_file))["train"]  # nothing offered: the cache-file path
+    assert dataset["text"] == ["some text"] * 10 and dataset.cache_files
+    assert not loading._prefetched
 
 
 def test_an_early_encode_of_another_file_or_encoder_is_not_taken():
