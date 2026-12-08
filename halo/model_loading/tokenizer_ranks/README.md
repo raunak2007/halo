@@ -23,6 +23,13 @@ slot for slot, as the rank-file build; this one was checked to give that build's
 devbench FineWeb sample, and the audit script records one only after its encoder has the rank-file build's seed
 state and gives the rank file's ids on every audited text.
 
+An `.added.json` file beside a rank file holds the snapshot's added tokens as a `tokenizer_config.json`'s
+`added_tokens_decoder`, written by the audit script from the snapshot's `tokenizer.json` only where the snapshot's own
+`tokenizer_config.json` leaves some of them out: gigatoken's rank-file builds take the added tokens from the config
+they are given, so the audit and the bake give them this file in place of the snapshot's. It is recorded with the rank
+file, which the audit records only after the build from both gives the loaded tokenizer's ids on every audited text
+(none for this branch's snapshot, which has no rank file).
+
 This branch's audited snapshot, of
 [nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16)
 at revision `a9904d24bcc1d289a1950fa9d2b978c47cf903b9`, has no rank file: its 1,000 special tokens take ids 0 to 999

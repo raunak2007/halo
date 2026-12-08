@@ -11,6 +11,9 @@ place of rebuilding the merge table; it is recorded only if its encoder gives th
 Where that extension reads them, the rank file's decoded tokens and the short-cache seed they give are written beside
 it as encoder tables, which with the merge pairs build the same encoder without reading the rank file; they are
 recorded only if that encoder has the paired build's seed state and gives the rank file's ids on every text.
+A snapshot whose tokenizer_config.json leaves some added tokens to its tokenizer.json gets those tokens written beside
+the rank file as a config of their own, which every rank-file build here and at bake time reads in place of the
+snapshot's; it is recorded with the rank file.
 
 Usage:
     python scripts/before_training/audit_tokenizer.py <snapshot dir> --texts <file.parquet> [...] [--column text]
@@ -30,6 +33,7 @@ from transformers import AutoTokenizer
 from halo.model_loading.deferred_tokenizer import (
     AUDITED_TOKENIZERS_FILE,
     TOKENIZER_RANKS_DIR,
+    added_tokens_config,
     byte_level_rank_file,
     record_audited_tokenizer,
 )
@@ -66,6 +70,10 @@ def main() -> None:
         staged = TOKENIZER_RANKS_DIR / "staged.tiktoken"
         staged.write_bytes(ranks)
         config = str(Path(args.snapshot) / "tokenizer_config.json")
+        if (added := added_tokens_config(args.snapshot)) is not None:
+            staged_added = TOKENIZER_RANKS_DIR / "staged.added.json"
+            staged_added.write_bytes(added)
+            config = str(staged_added)
         ranked = gigatoken.gigatoken_rs.BPETokenizer.from_tiktoken_model(str(staged), config, args.ranks_scheme)
     for text in texts:
         want = tokenizer(text, add_special_tokens=False)["input_ids"]
@@ -80,6 +88,14 @@ def main() -> None:
         staged.rename(TOKENIZER_RANKS_DIR / name)
         digest = hashlib.sha256(ranks).hexdigest()
         entry[snapshot_digest] |= {"ranks": name, "ranks_sha256": digest, "ranks_scheme": args.ranks_scheme}
+        if added is not None:
+            added_name = f"{snapshot_digest}.added.json"
+            staged_added.rename(TOKENIZER_RANKS_DIR / added_name)
+            config = str(TOKENIZER_RANKS_DIR / added_name)
+            entry[snapshot_digest] |= {
+                "added_tokens": added_name,
+                "added_tokens_sha256": hashlib.sha256(added).hexdigest(),
+            }
         if (pairs := _merge_pairs(TOKENIZER_RANKS_DIR / name, config, args.ranks_scheme, ranked, texts)) is not None:
             pairs_name = f"{snapshot_digest}.pairs"
             (TOKENIZER_RANKS_DIR / pairs_name).write_bytes(pairs)
