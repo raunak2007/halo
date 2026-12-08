@@ -23,5 +23,7 @@ slot for slot, as the rank-file build; this one was checked to give that build's
 devbench FineWeb sample, and the audit script records one only after its encoder has the rank-file build's seed
 state and gives the rank file's ids on every audited text.
 
-This branch's audited snapshot, of [thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) at revision `885d78bfca61a7e9a498e33cfa7ad35850533b8c`, has no rank file: gigatoken's rank-file build stopped on an assertion for this vocabulary in the audit, so the
+This branch's audited snapshot, of [thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) at revision `885d78bfca61a7e9a498e33cfa7ad35850533b8c`, has no rank file: its vocabulary is not rank-ordered: 482 tokens are not one merge of two lower-ranked tokens,
+and 51 are reachable only by the whole-pretoken lookup (`ignore_merges`), which gigatoken's rank-file build cannot
+represent, so the
 encoder is built from the snapshot's own `tokenizer.json`.
