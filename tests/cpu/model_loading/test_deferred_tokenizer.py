@@ -326,6 +326,68 @@ def test_a_thread_built_encoder_off_the_audit_leaves_the_bake_to_the_loaded_toke
     assert rows["input_ids"] == expected["input_ids"]
 
 
+def _record_builds(monkeypatch) -> list[str]:
+    """Log each encoder build started and each snapshot hashed by ``load_tokenizer``, in order."""
+    events: list[str] = []
+    start, find = tool.start_audited_gigatoken, tool.find_audited_tokenizer
+
+    def started(model_dir, audited):
+        events.append(f"build {audited.snapshot}")
+        return start(model_dir, audited)
+
+    def found(model_dir):
+        events.append("hash")
+        return find(model_dir)
+
+    monkeypatch.setattr(tool, "start_audited_gigatoken", started)
+    monkeypatch.setattr(tool, "find_audited_tokenizer", found)
+    return events
+
+
+@needs_patched_extension
+def test_the_sole_installed_audit_starts_building_before_the_snapshot_is_hashed(
+    snapshot, ranked, dataset, monkeypatch
+):
+    events = _record_builds(monkeypatch)
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert events == [f"build {ranked.snapshot}", "hash"], "the build started after the hash, or twice"
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert deferred._loaded is None
+    loaded = AutoTokenizer.from_pretrained(snapshot)
+    assert rows["input_ids"] == [
+        ids + [loaded.eos_token_id] for ids in loaded([t for t in dataset["text"] if t])["input_ids"]
+    ]
+
+
+@needs_patched_extension
+def test_an_early_build_for_another_snapshot_is_dropped_and_the_tokenizer_loaded(
+    snapshot, ranked, tmp_path, monkeypatch
+):
+    other = tmp_path / "other"
+    shutil.copytree(snapshot, other)
+    (other / "added_tokens.json").write_text("{}")
+    events = _record_builds(monkeypatch)
+    restored = []
+    monkeypatch.setattr(tool, "restore_glibc_heap", lambda: restored.append(True))
+    monkeypatch.setattr(tool, "pad_glibc_heap", lambda: True)
+    tokenizer = tool.load_tokenizer(_config(other))
+    assert type(tokenizer) is not dt.DeferredTokenizer
+    assert events == [f"build {ranked.snapshot}", "hash"] and restored == [True]
+
+
+def test_several_audits_under_the_installed_libraries_start_no_early_build(snapshot, ranked, monkeypatch):
+    assert dt.sole_installed_audit() == ranked
+    entries = json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text())
+    entries["0" * 64] = entries[ranked.snapshot]
+    dt.AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries))
+    assert dt.sole_installed_audit() is None
+    events = _record_builds(monkeypatch)
+    assert type(tool.load_tokenizer(_config(snapshot))) is dt.DeferredTokenizer
+    assert events == ["hash", f"build {ranked.snapshot}"]
+    monkeypatch.setattr(dt, "installed_libraries", lambda: {**ranked.libraries, "transformers": "0.0.0"})
+    assert dt.sole_installed_audit() is None
+
+
 def test_the_patched_extension_is_refused_off_its_release_or_when_switched_off(monkeypatch):
     pg.load_patched_gigatoken.cache_clear()
     monkeypatch.setenv("HALO_PATCHED_GIGATOKEN", "0")

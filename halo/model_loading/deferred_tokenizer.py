@@ -82,6 +82,18 @@ def installed_libraries() -> dict[str, str]:
     return versions
 
 
+def sole_installed_audit() -> AuditedTokenizer | None:
+    """The one audit recorded under the installed libraries, if there is exactly one: the only audit any snapshot can
+    match, so its encoder can start building while the snapshot is hashed. ``None`` if there are none or several."""
+    installed = installed_libraries()
+    entries = [
+        AuditedTokenizer(snapshot=digest, **entry)
+        for digest, entry in json.loads(AUDITED_TOKENIZERS_FILE.read_text()).items()
+        if entry.get("libraries") == installed
+    ]
+    return entries[0] if len(entries) == 1 else None
+
+
 def find_audited_tokenizer(model_dir: str | Path) -> AuditedTokenizer | None:
     """The audit of the snapshot in ``model_dir`` under the installed libraries; ``None`` if it has none."""
     digest = snapshot_sha256(model_dir)

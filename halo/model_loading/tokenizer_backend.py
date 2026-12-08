@@ -427,6 +427,15 @@ def _build_audited_gigatoken_counted(model_dir: str, audited: AuditedTokenizer, 
         return build_audited_gigatoken(model_dir, audited, extension)
 
 
+def audited_gigatoken_builds_on_a_thread(audited: AuditedTokenizer) -> bool:
+    """Whether :func:`start_audited_gigatoken` builds ``audited``'s encoder on a thread rather than in the caller."""
+    return (
+        gigatoken is not None
+        and bool(audited.ranks)
+        and (load_patched_gigatoken(audited.libraries.get("gigatoken", "")) is not None)
+    )
+
+
 def start_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Future[Any | None]:
     """:func:`build_audited_gigatoken`'s encoder as a future. With a recorded rank file and the patched extension,
     whose build releases the GIL, it builds on a thread while the caller goes on; otherwise it is built here."""

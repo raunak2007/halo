@@ -7,7 +7,9 @@ import logging
 import os
 import shutil
 import sys
+from concurrent.futures import Future
 from dataclasses import dataclass, field
+from typing import Any
 
 import pyarrow as pa
 from accelerate import PartialState
@@ -30,11 +32,17 @@ from halo.data.sources.s3_client import S3Client
 from halo.data.vlm_render import apply_image_pixel_bounds
 from halo.env import env_flag
 from halo.hardware import available_cpu_count
-from halo.model_loading.deferred_tokenizer import DeferredTokenizer, find_audited_tokenizer
+from halo.model_loading.deferred_tokenizer import (
+    AuditedTokenizer,
+    DeferredTokenizer,
+    find_audited_tokenizer,
+    sole_installed_audit,
+)
 from halo.model_loading.early_text_encode import EarlyTextEncode, offer_early_text_encode
 from halo.model_loading.gigatoken_process import kept_strings, start_gigatoken_process
 from halo.model_loading.glibc_heap import pad_glibc_heap, restore_glibc_heap
 from halo.model_loading.tokenizer_backend import (
+    audited_gigatoken_builds_on_a_thread,
     audited_gigatoken_encoder,
     send_gigatoken_probes,
     start_audited_gigatoken,
@@ -116,13 +124,24 @@ def load_tokenizer(config: PreprocessingConfig) -> PreTrainedTokenizer:
 def _defer_audited_tokenizer(config: PreprocessingConfig) -> DeferredTokenizer | None:
     """A stand-in for an audited snapshot's tokenizer with no override, holding gigatoken's encoder, built with glibc's
     heap padded until the bake (on a thread where it can be); ``None`` if the snapshot is not audited or gigatoken,
-    built here, diverges from the audit."""
+    built here, diverges from the audit. When a single audit is recorded under the installed libraries, its encoder
+    starts building on its thread before the snapshot is hashed, and is used only if the hash finds that audit."""
     if config.trust_remote_code or config.pad_token or config.chat_template:
         return None
+    padded = False
+    early: tuple[AuditedTokenizer, Future[Any | None]] | None = None
+    if (candidate := sole_installed_audit()) is not None and audited_gigatoken_builds_on_a_thread(candidate):
+        padded = pad_glibc_heap()
+        early = (candidate, start_audited_gigatoken(config.model_name_or_path, candidate))
     if (audited := find_audited_tokenizer(config.model_name_or_path)) is None:
+        if padded:
+            restore_glibc_heap()  # the early build, of another snapshot's audit, finishes unused
         return None
-    padded = pad_glibc_heap()
-    native = start_audited_gigatoken(config.model_name_or_path, audited)
+    if early is not None and early[0] == audited:
+        native = early[1]
+    else:
+        padded = padded or pad_glibc_heap()
+        native = start_audited_gigatoken(config.model_name_or_path, audited)
     if native.done() and native.result() is None:
         if padded:
             restore_glibc_heap()
