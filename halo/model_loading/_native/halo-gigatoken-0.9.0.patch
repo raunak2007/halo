@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
 --- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-07 19:48:32
++++ ./Cargo.lock	2026-12-07 21:51:13
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -11,7 +11,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
 --- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-07 19:48:32
++++ ./Cargo.toml	2026-12-07 21:51:13
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -22,7 +22,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
 --- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-07 19:48:32
++++ ./pyproject.toml	2026-12-07 21:51:13
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -43,7 +43,7 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 --- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-07 19:48:41
++++ ./src/batch.rs	2026-12-07 21:51:13
 @@ -612,6 +612,92 @@
      }
  }
@@ -139,7 +139,7 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
 --- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-07 19:48:32
++++ ./src/bpe/pretoken_cache.rs	2026-12-07 21:51:13
 @@ -344,6 +344,26 @@
          self.len
      }
@@ -169,7 +169,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 --- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-07 19:48:32
++++ ./src/bpe/tiktoken.rs	2026-12-07 21:51:13
 @@ -388,17 +388,20 @@
              .filter(|bytes| (1..=15).contains(&bytes.len()))
              .count();
@@ -326,7 +326,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-07 19:48:50
++++ ./src/lib.rs	2026-12-07 21:51:13
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -491,7 +491,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
 --- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 19:48:32
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 21:51:13
 @@ -63,8 +63,42 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -539,17 +539,20 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      let config: TokenizerConfigJson = sonic_rs::from_slice(
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-07 19:48:32
-@@ -0,0 +1,228 @@
++++ ./src/parquet_pages.rs	2026-12-07 21:51:13
+@@ -0,0 +1,398 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
-+//! offsets and values of a single Arrow string array. The pages are located by the caller (Halo's
-+//! `parquet_windows.py`, which parses their headers); every page is decompressed, its definition levels checked to
-+//! hold no null, its values read as PLAIN byte arrays or as indices into the chunk's PLAIN dictionary page, and each
-+//! value checked to be UTF-8, then all values are copied in order into one buffer. Anything else (another codec or
-+//! encoding, a null, a size that disagrees with the page header, invalid UTF-8, offsets past i32) gives `None`, and
-+//! the caller decodes the column another way.
++//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
++//! exactly its uncompressed size less its definition levels and one 4-byte length per value, and the levels' length
++//! is the first four bytes of the page, read by decompressing only the page's first snappy elements; so every page's
++//! place in the output is known before any page is decompressed. Each thread then decompresses a page into a
++//! scratch buffer it reuses, checks it (levels all 1, lengths that fill the page exactly, UTF-8) and copies its values
++//! straight into the output, where the pages used to be decompressed into buffers of their own and copied after.
++//! Anything else (another codec or encoding, a null, a size that disagrees with the page header, invalid UTF-8,
++//! offsets past i32) gives `None`, and the caller decodes the column another way.
 +
 +use rayon::prelude::*;
++use std::cell::RefCell;
 +
 +/// One page of the chunk: `kind` 0 for the dictionary page (PLAIN values), 1 for a v1 data page of PLAIN values, 2
 +/// for a v1 data page of dictionary indices; its compressed bytes at `start..start + compressed` of the file, its
@@ -621,6 +624,48 @@ diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +    Some(())
 +}
 +
++/// Whether the run-length/bit-packed definition levels of `n` values are all 1 (no null), without collecting them.
++fn levels_all_one(buf: &[u8], n: usize) -> Option<bool> {
++    let mut at = 0usize;
++    let mut seen = 0usize;
++    while seen < n {
++        let header = uleb(buf, &mut at)?;
++        let wanted = n - seen;
++        if header & 1 == 0 {
++            let count = usize::try_from(header >> 1).ok()?;
++            let value = *buf.get(at)?;
++            at += 1;
++            if count == 0 {
++                return None;
++            }
++            if value != 1 {
++                return Some(false);
++            }
++            seen += count.min(wanted);
++        } else {
++            let groups = usize::try_from(header >> 1).ok()?;
++            if groups == 0 {
++                return None;
++            }
++            let bytes = buf.get(at..at.checked_add(groups)?)?;
++            at += groups;
++            let take = groups.checked_mul(8)?.min(wanted);
++            let (full, rest) = (take / 8, take % 8);
++            if bytes[..full].iter().any(|&b| b != 0xff) {
++                return Some(false);
++            }
++            if rest != 0 {
++                let mask = (1u8 << rest) - 1;
++                if bytes[full] & mask != mask {
++                    return Some(false);
++                }
++            }
++            seen += take;
++        }
++    }
++    Some(true)
++}
++
 +/// `n` PLAIN byte arrays filling `buf[base..]` exactly, each UTF-8: their (offset in `buf`, length), appended to
 +/// `spans`; the total of their lengths.
 +fn plain_strings(buf: &[u8], base: usize, n: usize, spans: &mut Vec<(u32, u32)>) -> Option<usize> {
@@ -641,40 +686,156 @@ diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +}
 +
 +fn decompress(codec: i32, input: &[u8], size: usize) -> Option<Vec<u8>> {
++    let mut out = Vec::new();
++    decompress_into(codec, input, size, &mut out)?;
++    out.truncate(size);
++    Some(out)
++}
++
++/// `input` decompressed into `out[..size]`, which must come to exactly `size` bytes. `out` only grows (zeroed where
++/// it does), so a thread's scratch buffer is zeroed once, not once per page.
++fn decompress_into(codec: i32, input: &[u8], size: usize, out: &mut Vec<u8>) -> Option<()> {
++    if out.len() < size {
++        out.resize(size, 0);
++    }
++    let target = &mut out[..size];
 +    match codec {
-+        0 => (input.len() == size).then(|| input.to_vec()),
++        0 => {
++            if input.len() != size {
++                return None;
++            }
++            target.copy_from_slice(input);
++            Some(())
++        }
 +        1 => {
 +            if snap::raw::decompress_len(input).ok()? != size {
 +                return None;
 +            }
-+            let mut out = vec![0u8; size];
-+            let written = snap::raw::Decoder::new().decompress(input, &mut out).ok()?;
-+            (written == size).then_some(out)
++            let written = snap::raw::Decoder::new().decompress(input, target).ok()?;
++            (written == size).then_some(())
 +        }
 +        _ => None,
 +    }
 +}
 +
-+/// Where a v1 data page's values start: past its RLE definition levels, which must all be 1 (no null), when the
-+/// column has them.
-+fn values_start(buf: &[u8], definition_levels: bool, n: usize) -> Option<usize> {
++/// The first `want` bytes of the page's uncompressed form (fewer only where the page is shorter), decoding only as
++/// many snappy elements as that takes.
++fn prefix(codec: i32, input: &[u8], want: usize) -> Option<Vec<u8>> {
++    if codec == 0 {
++        return Some(input[..want.min(input.len())].to_vec());
++    }
++    if codec != 1 {
++        return None;
++    }
++    let mut at = 0usize;
++    uleb(input, &mut at)?; // the uncompressed length, checked by the full decompress
++    let mut out: Vec<u8> = Vec::with_capacity(want + 64);
++    while out.len() < want && at < input.len() {
++        let tag = input[at];
++        at += 1;
++        match tag & 3 {
++            0 => {
++                let mut length = (tag >> 2) as usize;
++                if length >= 60 {
++                    let extra = length - 59;
++                    let bytes = input.get(at..at + extra)?;
++                    at += extra;
++                    length = bytes.iter().enumerate().fold(0usize, |v, (i, &b)| v | (b as usize) << (8 * i));
++                }
++                length += 1;
++                let take = length.min(want - out.len());
++                out.extend_from_slice(input.get(at..at + take)?);
++                at += length;
++            }
++            kind => {
++                let (length, offset) = match kind {
++                    1 => {
++                        let b = *input.get(at)? as usize;
++                        at += 1;
++                        (4 + ((tag >> 2) & 7) as usize, ((tag as usize >> 5) << 8) | b)
++                    }
++                    2 => {
++                        let bytes = input.get(at..at + 2)?;
++                        at += 2;
++                        (1 + (tag >> 2) as usize, u16::from_le_bytes([bytes[0], bytes[1]]) as usize)
++                    }
++                    _ => {
++                        let bytes = input.get(at..at + 4)?;
++                        at += 4;
++                        (1 + (tag >> 2) as usize, u32::from_le_bytes(bytes.try_into().ok()?) as usize)
++                    }
++                };
++                if offset == 0 || offset > out.len() {
++                    return None;
++                }
++                for _ in 0..length.min(want - out.len()) {
++                    let byte = out[out.len() - offset];
++                    out.push(byte);
++                }
++            }
++        }
++    }
++    Some(out)
++}
++
++/// Where a v1 data page's values start, read from the first bytes of the uncompressed page: past its definition
++/// levels (a 4-byte length, then the levels) when the column has them.
++fn levels_length(codec: i32, input: &[u8], definition_levels: bool) -> Option<usize> {
 +    if !definition_levels {
 +        return Some(0);
 +    }
-+    let length = u32::from_le_bytes(buf.get(0..4)?.try_into().ok()?) as usize;
-+    let levels = buf.get(4..4usize.checked_add(length)?)?;
-+    let mut decoded = Vec::with_capacity(n);
-+    hybrid(levels, 1, n, &mut decoded)?;
-+    decoded.iter().all(|&level| level == 1).then_some(4 + length)
-+}
-+
-+enum Decoded {
-+    Plain(Vec<u8>, Vec<(u32, u32)>),
-+    Dictionary(Vec<u32>),
++    let head = prefix(codec, input, 4)?;
++    Some(4 + u32::from_le_bytes(head.get(0..4)?.try_into().ok()?) as usize)
 +}
 +
 +fn page_bytes<'a>(data: &'a [u8], page: &PageSpec) -> Option<&'a [u8]> {
 +    data.get(page.start..page.start.checked_add(page.compressed)?)
++}
++
++thread_local! {
++    static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
++}
++
++/// A PLAIN data page decompressed into the thread's scratch buffer and its values copied into `out` (exactly their
++/// size), their end offsets, counted from `start`, into `ends`; `None` where it is not what the plan assumed.
++fn plain_page(
++    data: &[u8],
++    page: &PageSpec,
++    codec: i32,
++    definition_levels: bool,
++    at: usize,
++    out: &mut [std::mem::MaybeUninit<u8>],
++    ends: &mut [i32],
++    start: usize,
++) -> Option<()> {
++    SCRATCH.with(|scratch| {
++        let mut scratch = scratch.borrow_mut();
++        decompress_into(codec, page_bytes(data, page)?, page.uncompressed, &mut scratch)?;
++        let buf = &scratch[..page.uncompressed];
++        if definition_levels {
++            let length = u32::from_le_bytes(buf.get(0..4)?.try_into().ok()?) as usize;
++            if 4 + length != at || !levels_all_one(buf.get(4..at)?, page.values)? {
++                return None;
++            }
++        }
++        let mut read = at;
++        let mut written = 0usize;
++        for end in ends.iter_mut() {
++            let length = u32::from_le_bytes(buf.get(read..read.checked_add(4)?)?.try_into().ok()?) as usize;
++            read += 4;
++            let value = buf.get(read..read.checked_add(length)?)?;
++            let target = out.get_mut(written..written.checked_add(length)?)?;
++            if std::str::from_utf8(value).is_err() {
++                return None;
++            }
++            // SAFETY: `target` and `value` have the same length and do not overlap (the scratch buffer is not the output).
++            unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), target.as_mut_ptr() as *mut u8, length) };
++            read += length;
++            written += length;
++            *end = (start + written) as i32;
++        }
++        (read == buf.len() && written == out.len()).then_some(())
++    })
 +}
 +
 +/// The chunk's values as Arrow string offsets (rows + 1, from 0) and values; `None` where the pages are not ones this
@@ -697,16 +858,31 @@ diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +    if data_pages.is_empty() || data_pages.iter().any(|page| page.kind != 1 && page.kind != 2) {
 +        return None;
 +    }
-+    let decoded: Vec<(Decoded, usize)> = data_pages
++    // Plan: each PLAIN page's values start and size from its first bytes alone; dictionary-index pages (a few, at the
++    // start of a chunk whose dictionary filled up) are decoded here in full, as their size depends on the indices.
++    enum Plan {
++        Plain(usize),
++        Dictionary(Vec<u32>),
++    }
++    let planned: Vec<(Plan, usize)> = data_pages
 +        .par_iter()
 +        .map(|page| {
-+            let buf = decompress(codec, page_bytes(data, page)?, page.uncompressed)?;
-+            let at = values_start(&buf, definition_levels, page.values)?;
++            let input = page_bytes(data, page)?;
 +            if page.kind == 1 {
-+                let mut spans = Vec::with_capacity(page.values);
-+                let total = plain_strings(&buf, at, page.values, &mut spans)?;
-+                Some((Decoded::Plain(buf, spans), total))
++                let at = levels_length(codec, input, definition_levels)?;
++                let total = page.uncompressed.checked_sub(at)?.checked_sub(page.values.checked_mul(4)?)?;
++                Some((Plan::Plain(at), total))
 +            } else {
++                let buf = decompress(codec, input, page.uncompressed)?;
++                let at = if definition_levels {
++                    let length = u32::from_le_bytes(buf.get(0..4)?.try_into().ok()?) as usize;
++                    if !levels_all_one(buf.get(4..4usize.checked_add(length)?)?, page.values)? {
++                        return None;
++                    }
++                    4 + length
++                } else {
++                    0
++                };
 +                let bit_width = *buf.get(at)? as u32;
 +                let mut indices = Vec::with_capacity(page.values);
 +                hybrid(buf.get(at + 1..)?, bit_width, page.values, &mut indices)?;
@@ -714,58 +890,52 @@ diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +                for &index in &indices {
 +                    total += entries.get(index as usize)?.1 as usize;
 +                }
-+                Some((Decoded::Dictionary(indices), total))
++                Some((Plan::Dictionary(indices), total))
 +            }
 +        })
 +        .collect::<Option<Vec<_>>>()?;
 +    let rows: usize = data_pages.iter().map(|page| page.values).sum();
-+    let total: usize = decoded.iter().map(|(_, bytes)| bytes).sum();
++    let total: usize = planned.iter().map(|(_, bytes)| bytes).sum();
 +    if total > i32::MAX as usize {
 +        return None;
 +    }
 +    let mut values: Vec<u8> = Vec::with_capacity(total);
 +    crate::bpe::madvise_hugepage(values.as_mut_ptr(), total);
 +    let mut offsets = vec![0i32; rows + 1];
-+    // Disjoint output slices, one per page: (page, its values' bytes, its rows' end offsets, where its bytes start).
-+    let mut jobs = Vec::with_capacity(decoded.len());
++    let mut jobs = Vec::with_capacity(planned.len());
 +    {
-+        let (mut rest_values, mut rest_offsets, mut start) = (&mut values.spare_capacity_mut()[..total], &mut offsets[1..], 0usize);
-+        for (page, bytes) in &decoded {
-+            let count = match page {
-+                Decoded::Plain(_, spans) => spans.len(),
-+                Decoded::Dictionary(indices) => indices.len(),
-+            };
++        let (mut rest_values, mut rest_offsets, mut start) =
++            (&mut values.spare_capacity_mut()[..total], &mut offsets[1..], 0usize);
++        for ((plan, bytes), page) in planned.iter().zip(data_pages) {
 +            let (head_values, tail_values) = rest_values.split_at_mut(*bytes);
-+            let (head_offsets, tail_offsets) = rest_offsets.split_at_mut(count);
-+            jobs.push((page, head_values, head_offsets, start));
++            let (head_offsets, tail_offsets) = rest_offsets.split_at_mut(page.values);
++            jobs.push((plan, page, head_values, head_offsets, start));
 +            (rest_values, rest_offsets, start) = (tail_values, tail_offsets, start + bytes);
 +        }
 +    }
-+    jobs.into_par_iter().for_each(|(page, out, ends, start)| {
-+        let mut at = 0usize;
-+        let mut put = |source: &[u8], row: usize| {
-+            assert!(at + source.len() <= out.len());
-+            // SAFETY: `out[at..at + len]` is in bounds (checked above) and does not overlap `source`.
-+            unsafe { std::ptr::copy_nonoverlapping(source.as_ptr(), out.as_mut_ptr().add(at) as *mut u8, source.len()) };
-+            at += source.len();
-+            ends[row] = (start + at) as i32;
-+        };
-+        match page {
-+            Decoded::Plain(buf, spans) => {
-+                for (row, &(offset, length)) in spans.iter().enumerate() {
-+                    put(&buf[offset as usize..offset as usize + length as usize], row);
-+                }
++    let ok = jobs.into_par_iter().all(|(plan, page, out, ends, start)| match plan {
++        Plan::Plain(at) => plain_page(data, page, codec, definition_levels, *at, out, ends, start).is_some(),
++        Plan::Dictionary(indices) => {
++            let mut written = 0usize;
++            for (end, &index) in ends.iter_mut().zip(indices) {
++                let (offset, length) = entries[index as usize];
++                let source = &dictionary[offset as usize..offset as usize + length as usize];
++                // SAFETY: in bounds, as the plan summed exactly these lengths; the dictionary is not the output.
++                unsafe {
++                    std::ptr::copy_nonoverlapping(source.as_ptr(), out.as_mut_ptr().add(written) as *mut u8, source.len())
++                };
++                written += source.len();
++                *end = (start + written) as i32;
 +            }
-+            Decoded::Dictionary(indices) => {
-+                for (row, &index) in indices.iter().enumerate() {
-+                    let (offset, length) = entries[index as usize];
-+                    put(&dictionary[offset as usize..offset as usize + length as usize], row);
-+                }
-+            }
++            written == out.len()
 +        }
-+        assert_eq!(at, out.len());
 +    });
-+    // SAFETY: the jobs' slices cover all `total` bytes, and each job wrote all of its slice (asserted above).
++    if !ok {
++        return None;
++    }
++    // SAFETY: the jobs' slices cover all `total` bytes, and each job wrote all of its slice (checked: `written` equals
++    // its slice's length on every job, or `ok` is false).
 +    unsafe { values.set_len(total) };
 +    Some((offsets, values))
 +}
++
