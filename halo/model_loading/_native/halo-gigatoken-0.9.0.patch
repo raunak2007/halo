@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
 --- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-07 18:04:19
++++ ./Cargo.lock	2026-12-07 19:48:32
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -11,7 +11,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
 --- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-07 18:04:19
++++ ./Cargo.toml	2026-12-07 19:48:32
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -22,7 +22,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
 --- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-07 18:04:19
++++ ./pyproject.toml	2026-12-07 19:48:32
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -41,9 +41,105 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  strip = true
  exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
  
+diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
+--- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
++++ ./src/batch.rs	2026-12-07 19:48:41
+@@ -612,6 +612,92 @@
+     }
+ }
+ 
++/// Halo patch: the documents' ids, each document's followed by `eos`, as one
++/// int64 buffer with the int32 row offsets of that list array; None if the
++/// offsets would overflow int32. The chunks are encoded as
++/// `encode_docs_ragged` encodes them, and each chunk's ids are then copied
++/// once, in parallel, straight to their place in the output, where the
++/// ragged path gathers them into a flat u32 buffer first.
++pub(crate) fn encode_docs_with_eos_i64(
++    workers: &WorkerPool,
++    proto: &Tokenizer,
++    docs: &[&[u8]],
++    eos: i64,
++) -> Option<(Vec<i64>, Vec<i32>)> {
++    use rayon::prelude::*;
++    let total_bytes: usize = docs.iter().map(|d| d.len()).sum();
++    let added = proto.added_token_split_blockers();
++    let chunks = build_doc_chunks(docs, total_bytes, chunk_target_bytes(total_bytes), &added, lpt_from_env());
++    let share = total_bytes / rayon::current_num_threads().max(1);
++    let encode = |c: &EncodeChunk| workers.with_worker(proto, share, |tok| encode_chunk(tok, c));
++    let outs: Vec<ChunkTokens> = if chunks.len() <= 1 {
++        chunks.iter().map(encode).collect()
++    } else {
++        let next = AtomicUsize::new(0);
++        let slots: Vec<OnceLock<ChunkTokens>> = (0..chunks.len()).map(|_| OnceLock::new()).collect();
++        rayon::scope(|s| {
++            for _ in 0..rayon::current_num_threads().min(chunks.len()) {
++                s.spawn(|_| {
++                    loop {
++                        let i = next.fetch_add(1, Ordering::Relaxed);
++                        let Some(chunk) = chunks.get(i) else { break };
++                        // Each index is claimed exactly once.
++                        let _ = slots[i].set(encode(chunk));
++                    }
++                });
++            }
++        });
++        slots.into_iter().map(|s| s.into_inner().expect("every chunk was encoded")).collect()
++    };
++    let counts = row_counts(&outs);
++    let total = counts.iter().sum::<i64>() + counts.len() as i64;
++    if total > i32::MAX as i64 {
++        return None;
++    }
++    let mut row_offsets = Vec::with_capacity(counts.len() + 1);
++    row_offsets.push(0i32);
++    let mut end = 0i32;
++    for &count in &counts {
++        end += count as i32 + 1;
++        row_offsets.push(end);
++    }
++    // Uninitialized, on huge pages: every slot is written exactly once below.
++    let mut values: Vec<i64> = Vec::with_capacity(total as usize);
++    madvise_hugepage(values.as_mut_ptr() as *mut u8, total as usize * 8);
++    // Each chunk's slice of the output: its ids plus an EOS after every row
++    // that ends in it (all of its rows but a last one the next chunk continues).
++    let mut rest = &mut values.spare_capacity_mut()[..total as usize];
++    let mut tasks = Vec::with_capacity(outs.len());
++    for (i, chunk) in outs.iter().enumerate() {
++        let continued = outs.get(i + 1).is_some_and(|next| next.continues);
++        let width = chunk.ids.len() + chunk.lens.len() - continued as usize;
++        let (head, tail) = rest.split_at_mut(width);
++        tasks.push((chunk, continued, head));
++        rest = tail;
++    }
++    assert!(rest.is_empty(), "the chunks' slices cover the output");
++    tasks.into_par_iter().with_max_len(1).for_each(|(chunk, continued, out)| {
++        let (mut at, mut source) = (0usize, 0usize);
++        for (k, &len) in chunk.lens.iter().enumerate() {
++            let len = len as usize;
++            for (slot, &id) in out[at..at + len].iter_mut().zip(&chunk.ids[source..source + len]) {
++                slot.write(id as i64);
++            }
++            at += len;
++            source += len;
++            if !(continued && k + 1 == chunk.lens.len()) {
++                out[at].write(eos);
++                at += 1;
++            }
++        }
++        debug_assert_eq!(at, out.len());
++    });
++    // SAFETY: the slices cover all `total` slots, each written above.
++    unsafe { values.set_len(total as usize) };
++    defer_drop(outs);
++    Some((values, row_offsets))
++}
++
+ /// Merge per-chunk outputs into one flat id buffer and per-document row
+ /// counts. The flat gather copies chunk buffers in parallel into a single
+ /// allocation. (The SentencePiece paths gather this way; the BPE batch
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
 --- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-07 18:04:19
++++ ./src/bpe/pretoken_cache.rs	2026-12-07 19:48:32
 @@ -344,6 +344,26 @@
          self.len
      }
@@ -73,7 +169,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 --- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-07 18:04:19
++++ ./src/bpe/tiktoken.rs	2026-12-07 19:48:32
 @@ -388,17 +388,20 @@
              .filter(|bytes| (1..=15).contains(&bytes.len()))
              .count();
@@ -230,7 +326,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-07 18:04:19
++++ ./src/lib.rs	2026-12-07 19:48:50
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -298,7 +394,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      fn from_hf(path: PathBuf) -> PyResult<Self> {
          Ok(Self {
              tokenizer: load_tokenizer::hf::load_hf_bpe(&path)?,
-@@ -146,6 +184,73 @@
+@@ -146,6 +184,29 @@
          })
      }
  
@@ -313,7 +409,6 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +        data: numpy::PyReadonlyArray1<'py, u8>,
 +        eos_id: i64,
 +    ) -> PyResult<Option<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i32>>)>> {
-+        use rayon::prelude::*;
 +        let offsets = offsets.as_slice()?;
 +        let data = data.as_slice()?;
 +        if offsets.windows(2).any(|w| w[0] > w[1]) || offsets.last().is_some_and(|&end| end as usize > data.len()) {
@@ -321,50 +416,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +        }
 +        let built = py.detach(|| {
 +            let docs: Vec<&[u8]> = offsets.windows(2).map(|w| &data[w[0] as usize..w[1] as usize]).collect();
-+            let (flat, counts) = self.encode_regions_ragged(&docs, &DocFormat::Text { separator: None }, true);
-+            let total: i64 = counts.iter().sum::<i64>() + counts.len() as i64;
-+            if total > i32::MAX as i64 {
-+                return None;
-+            }
-+            let mut row_offsets = Vec::with_capacity(counts.len() + 1);
-+            row_offsets.push(0i32);
-+            let mut end = 0i32;
-+            for &count in &counts {
-+                end += count as i32 + 1;
-+                row_offsets.push(end);
-+            }
-+            // Uninitialized, on huge pages: every slot is written exactly once below, so neither the kernel's
-+            // zeroing of 4 KiB pages one fault at a time nor a zero fill comes before the writes.
-+            let mut values: Vec<i64> = Vec::with_capacity(total as usize);
-+            crate::bpe::madvise_hugepage(values.as_mut_ptr() as *mut u8, total as usize * 8);
-+            // Disjoint runs of whole rows, one task each: (rows, their output slice, where their ids start in flat).
-+            let rows_per_run = counts.len().div_ceil(rayon::current_num_threads() * 8).max(1);
-+            let mut runs = Vec::new();
-+            let (mut rest, mut row, mut source) = (&mut values.spare_capacity_mut()[..total as usize], 0usize, 0usize);
-+            while row < counts.len() {
-+                let stop = (row + rows_per_run).min(counts.len());
-+                let width = (row_offsets[stop] - row_offsets[row]) as usize;
-+                let (head, tail) = rest.split_at_mut(width);
-+                runs.push((row..stop, head, source));
-+                source += (row_offsets[stop] - row_offsets[row]) as usize - (stop - row);
-+                rest = tail;
-+                row = stop;
-+            }
-+            runs.into_par_iter().for_each(|(rows, out, mut source)| {
-+                let mut at = 0usize;
-+                for row in rows {
-+                    let count = counts[row] as usize;
-+                    for (slot, &id) in out[at..at + count].iter_mut().zip(&flat[source..source + count]) {
-+                        slot.write(id as i64);
-+                    }
-+                    out[at + count].write(eos_id);
-+                    at += count + 1;
-+                    source += count;
-+                }
-+            });
-+            // SAFETY: the runs cover all `total` slots (each row's ids and its EOS), and each was written above.
-+            unsafe { values.set_len(total as usize) };
-+            Some((values, row_offsets))
++            crate::batch::encode_docs_with_eos_i64(&self.workers, &self.tokenizer, &docs, eos_id)
 +        });
 +        Ok(built.map(|(values, row_offsets)| (values.into_pyarray(py), row_offsets.into_pyarray(py))))
 +    }
@@ -372,7 +424,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      /// encode_batch returned as plain Python lists (one list of ints per
      /// document), assembled in Rust for callers that need lists — same
      /// inputs and `parallel` keyword as encode_batch, which would otherwise
-@@ -529,8 +634,55 @@
+@@ -529,8 +590,55 @@
  // Module registration
  // ---------------------------------------------------------------------------
  
@@ -429,7 +481,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add("SpecialTokenFound", py.get_type::<SpecialTokenFound>())?;
      m.add_function(wrap_pyfunction!(train_bpe, m)?)?;
      m.add_class::<FileSource>()?;
-@@ -547,6 +699,7 @@
+@@ -547,6 +655,7 @@
      m.add_function(wrap_pyfunction!(pretokenizer, m)?)?;
      m.add_function(wrap_pyfunction!(pretokenized_counts, m)?)?;
      m.add_function(wrap_pyfunction!(load_hf_json, m)?)?;
@@ -439,7 +491,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
 --- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 18:04:19
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-07 19:48:32
 @@ -63,8 +63,42 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -487,7 +539,7 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      let config: TokenizerConfigJson = sonic_rs::from_slice(
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-07 18:04:19
++++ ./src/parquet_pages.rs	2026-12-07 19:48:32
 @@ -0,0 +1,228 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array. The pages are located by the caller (Halo's
