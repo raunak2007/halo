@@ -10,21 +10,24 @@
 
 ## What changed and why
 
-We post-trained Nemotron 3.5 Lightning, NVIDIA's 30B mixture-of-experts model with about 3B parameters active per
-token, with Halo LoRA SFT. The task is writing SQLite queries for questions about a database the model has never seen
-(Spider text-to-SQL), with thinking off, the fast mode Lightning is served in.
+We post-trained Nemotron 3.5 Lightning with Halo LoRA SFT to write SQLite queries for questions about databases it has
+never seen, with thinking off. On Spider dev (1,034 questions), greedy, its execution accuracy rose from
+**67.41% to 72.63%** (+5.22 pt). Lightning is NVIDIA's 30B mixture-of-experts model with about 3B parameters active per
+token, and thinking off is the fast mode it is served in.
+
 1. `ft/spider_sql/prep.py` downloads Spider 1.0. Each training row is a fixed system turn, the database's
    `CREATE TABLE` statements read from its SQLite file plus the question, and the gold query as the reply.
 2. Spider's dev databases are disjoint from train by design. We also check that no train database shares an eval
-   database's tables and columns (0 dropped). `ft/dedupe.py` drops the 71 train rows that share a word 13-gram of
-   question plus SQL with a dev item, leaving 6,929 rows.
+   database's tables and columns; that check dropped 0 rows. `ft/dedupe.py` drops the 71 train rows that share a word
+   13-gram of question plus SQL with a dev item, leaving 6,929 rows.
 3. `ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml` trains a rank-32 LoRA on the 6 attention layers and the
    23 Mamba layers. The routed experts and the router stay frozen. It runs at ep8 on one 8× H100 node, for 2 epochs,
    in about 3.5 minutes of training. `ft/modal_eval.py::merge` then merges the adapter into the base on a CPU
    container. The merged weights are what we evaluated. We publish the adapter (about 37 MB), and the same merge
    rebuilds the merged weights from it.
-4. Thinking off: the hub template renders each training reply as `<think></think>` plus the query, and the server
-   runs with `enable_thinking: false`, whose prompt ends in the same `<think></think>`.
+4. Training and serving both run with thinking off. The hub template renders each training reply as
+   `<think></think>` plus the query, and the server runs with `enable_thinking: false`, whose prompt ends in the
+   same `<think></think>`.
 5. `ft/spider_sql/score.py` scores by execution: it runs each reply's SQL read-only on the question's database and
    compares its rows with the gold query's.
 
@@ -32,8 +35,8 @@ The claim is generalization to new databases: all 1,034 dev questions are on 20 
 
 ## Result
 
-Spider dev (1,034 questions), greedy, thinking off, execution accuracy: **67.41% → 72.63%** (+5.22 pt). The value is
-the mean of 3 training seeds: 72.82, 72.44 and 72.63 (seeds 0, 1 and 2; sd 0.19).
+The tuned score is the mean of 3 training seeds: 72.82, 72.44 and 72.63 (seeds 0, 1 and 2; sd 0.19). The last column
+counts the questions that only the tuned model or only the base got right.
 
 | Seed | Tuned | Δ | Paired 95% CI | Tuned only / base only |
 |---|---|---|---|---|
@@ -41,14 +44,15 @@ the mean of 3 training seeds: 72.82, 72.44 and 72.63 (seeds 0, 1 and 2; sd 0.19)
 | 1 | 72.44 | +5.03 | [+2.51, +7.54] | 117 / 65 |
 | 2 | 72.63 | +5.22 | [+2.71, +7.74] | 117 / 63 |
 
-- About half of the gain is answer format. The base gave no query for 41 questions, answering "USA" and the like.
-  Every tuned model gives a query for all 1,034, and gets 28, 27 and 29 of those 41 right: 2.71, 2.61 and 2.80 pt.
-- The other half is better SQL. On the 993 questions where the base wrote SQL (70.19% correct), the tuned models score
-  73.01, 72.71 and 72.71: +2.82 pt (95% CI [+0.40, +5.34]), +2.52 [+0.10, +5.04] and +2.52 [+0.10, +5.04]. That
-  half clears zero on every seed, but only just.
+- About half of the gain comes from answer format. The base gave no query for 41 questions, only a bare answer such
+  as "USA". Every tuned model gives a query for all 1,034, and gets 28, 27 and 29 of those 41 right: 2.71, 2.61
+  and 2.80 pt.
+- The other half is better SQL. On the 993 questions where the base wrote SQL, the base is 70.19% correct and the
+  tuned models score 73.01, 72.71 and 72.71. Their gains are +2.82 pt (95% CI [+0.40, +5.34]), +2.52 [+0.10, +5.04]
+  and +2.52 [+0.10, +5.04]. This half clears zero on every seed, but only just.
 
-Conditions: vLLM from `halo:vllm-0.32.0-1.3.0` on one H200, temperature 0, at most 512 new tokens, a fixed "reply with the
-query only" system prompt, thinking off for both models. Training seed 0 is the published model.
+Both models were served by vLLM from `halo:vllm-0.32.0-1.3.0` on one H200, at temperature 0, with at most 512 new
+tokens, a fixed "reply with the query only" system prompt and thinking off. Training seed 0 is the published model.
 
 ## How to reproduce
 

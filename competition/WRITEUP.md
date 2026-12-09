@@ -1,4 +1,4 @@
-# Nemotron 3.5 Lightning, thinking off, writes correct SQL for 72.6% of unseen Spider databases' questions, up from 67.4%
+# Nemotron 3.5 Lightning, thinking off, writes correct SQL for 72.6% of questions on unseen Spider databases, up from 67.4%
 
 Team lead: @raunak2007
 Track: ft-nemotron (nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16)
@@ -10,34 +10,37 @@ Training data: https://huggingface.co/datasets/raunak2007/nemotron3.5-lightning-
 
 Nemotron 3.5 Lightning is built to be fast: a 30B mixture of experts with about 3B parameters active per token, and a
 thinking switch you turn off when latency matters. Turning a question about a database into a SQL query is a job you
-want fast. With thinking off, out of the box, Lightning's queries return the right rows for 67.4% of Spider dev
-questions. For 41 of them it gives no query at all, only a bare answer such as "USA". We trained it with Halo on
-Spider train, still with thinking off, and measured it only on databases that never appear in training. It now gets
-72.6% right, and it gives a query every time.
+want fast. Out of the box, with thinking off, Lightning's queries return the right rows for 67.4% of Spider dev
+questions. For 41 of them it gives no query at all, only a bare answer such as "USA".
+
+We trained a LoRA adapter on it with Halo SFT on Spider train, still with thinking off, and measured it only on
+databases that never appear in training. It now gets 72.6% right, and it gives a query every time. In total the work
+used about 3 GPU-hours, for three training runs and the evals, and about $15 of Modal credits.
 
 ## Method
 
-1. **Data.** Spider 1.0 train: 7,000 questions over 140 SQLite databases, each with a gold query written by an
-   annotator. A training row is a chat:
+1. **Data.** We train on Spider 1.0 train, 7,000 questions over 140 SQLite databases, each with a gold query written
+   by an annotator. A training row is a chat:
    - system: "You write one SQLite query that answers the question over the database below. Reply with the query
      only."
    - user: the database's `CREATE TABLE` statements, read from its SQLite file, then the question.
    - assistant: the gold query.
-2. No overlap with the eval. Spider dev's 20 databases are not in train. We drop a train row if its database has
+2. **No overlap with the eval.** Spider dev's 20 databases are not in train. We drop a train row if its database has
    an eval database's tables and columns (none did). We also drop it if its question plus SQL shares a word 13-gram
    with a dev item, or is a MinHash near-duplicate of one (Jaccard ≥ 0.7). That drops 71 rows and leaves 6,929.
-3. Thinking off, in training and in serving alike. Lightning's chat template renders an assistant turn that has
-   no reasoning as `<think></think>` followed by the reply, so every training row ends in `<think></think>` and then
-   the query. The server runs with `enable_thinking: false`, whose generation prompt ends in the same
+3. **Thinking off.** Training and serving both run with thinking off. Lightning's chat template renders an
+   assistant turn that has no reasoning as `<think></think>` followed by the reply, so every training row ends in
+   `<think></think>` and then the query. The server runs with `enable_thinking: false`, whose generation prompt ends in the same
    `<think></think>`. We rendered both from the hub template at revision `a9904d24` to check they match.
-4. **Train.** Halo SFT with LoRA, rank 32 and alpha 64, on the 6 attention layers (q, k, v, o) and the 23 Mamba
-   layers (in and out projections), with loss on the reply only.
+4. **Train.** We train with Halo SFT and LoRA, rank 32 and alpha 64, on the 6 attention layers (q, k, v, o) and the
+   23 Mamba layers (in and out projections), with loss on the reply only.
    - The 128 routed experts, the shared expert and the router stay frozen, so the adapter is about 37 MB and Halo's
-     `merge_peft_adapters.py` can merge it. It refuses expert adapters.
-   - Expert parallelism 8 on one 8× H100 node, which is the layout Halo's Lightning recipe was measured at. Rows are
-     packed to 8,192 tokens, with lr 1e-4 cosine for 2 epochs: about 3.5 minutes of training per run.
+     `merge_peft_adapters.py` can merge it; that script refuses expert adapters.
+   - Training runs at expert parallelism 8 on one 8× H100 node, the layout at which Halo's Lightning recipe was
+     measured. Rows are packed to 8,192 tokens, and the learning rate is 1e-4 on a cosine schedule for 2 epochs, about
+     3.5 minutes of training per run.
    - The merge runs on a CPU container, so the GPUs aren't paid for while it writes the merged model.
-   - We evaluated the merged weights. We publish the adapter, about 37 MB, because the merged model is 59 GiB. Halo's
+   - We evaluated the merged weights. We publish the adapter because the merged model is 59 GiB. Halo's
      `merge_peft_adapters.py` on the base at revision `a9904d24` turns it back into the model we scored.
    - We fixed these settings before any eval and never tuned them.
 5. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 512 new tokens) collects each model's
@@ -46,7 +49,7 @@ Spider train, still with thinking off, and measured it only on databases that ne
      else from the first `SELECT` or `WITH`, cut at the first `;`.
    - It runs the SQL read-only on the question's database with a 30 s cutoff.
    - A reply is correct when its rows equal the gold query's: as a multiset, or in order when the gold query has
-     `ORDER BY`. This is Spider's execution accuracy.
+     `ORDER BY`. Spider calls this execution accuracy.
 
 ## Results
 
@@ -54,8 +57,8 @@ Spider train, still with thinking off, and measured it only on databases that ne
 |---|---|---|---|---|---|
 | Spider dev, unseen databases, thinking off | 1,034 | 67.41 | 72.82 / 72.44 / 72.63 | **72.63** | **+5.22** |
 
-- Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
-  differ only in the seed. Their spread is small (sd 0.19 pt).
+- Greedy decoding gives the same answers on every eval seed, so we repeat the training instead, with three runs that
+  differ only in the seed. Their scores have a standard deviation of 0.19 pt.
 - Paired per question against the base, every seed's 95% bootstrap CI excludes zero:
 
   | Seed | Δ | CI | Questions fixed / broken |
@@ -64,8 +67,8 @@ Spider train, still with thinking off, and measured it only on databases that ne
   | 1 | +5.03 | [+2.51, +7.54] | 117 / 65 |
   | 2 | +5.22 | [+2.71, +7.74] | 117 / 63 |
 
-- About half of the gain is format. The base gave no query for 41 questions, and no tuned model skips one. Of those
-  41, the tuned models get 28, 27 and 29 right: 2.71, 2.61 and 2.80 pt of the total.
+- About half of the gain comes from answer format. The base gave no query for 41 questions, and no tuned model
+  skips one. Of those 41, the tuned models get 28, 27 and 29 right: 2.71, 2.61 and 2.80 pt of the total.
 - The other half is better SQL on questions the base already attempted. On the 993 questions where the base wrote SQL,
   the base is right on 70.19%. The tuned models score:
 
@@ -75,8 +78,8 @@ Spider train, still with thinking off, and measured it only on databases that ne
   | 1 | 72.71 | +2.52 | [+0.10, +5.04] |
   | 2 | 72.71 | +2.52 | [+0.10, +5.04] |
 
-  This half clears zero on every seed, but only just. A paired bootstrap over questions with 4,000 resamples gives
-  these intervals.
+  The intervals come from a paired bootstrap over questions with 4,000 resamples. On every seed this half clears
+  zero, but only just.
 - Each run broke about 65 questions the base got right. The gain is a net figure, not a strict improvement.
 
 ## How to reproduce
@@ -134,9 +137,9 @@ last line.
   - Three LoRA SFT runs (`halo:hopper`), each on one 8× H100 node: about 3.5 minutes of training plus start-up, load
     and save.
   - Three adapter merges on a 16-core CPU container.
-  - Total: about 3 GPU-hours (8× H100 training, three runs of about 4 minutes plus load and save; H200 evals) and about
-    $15 of Modal credits.
+  - Total: the GPU-hours and credits given in the opening section, for 8× H100 training (three runs of about 4 minutes
+    plus load and save) and the H200 evals.
   - Images: our runs used the moving tags `halo:hopper` and `halo:vllm-0.32.0` as Modal first cached them for our
     workspace. Modal caches a registry image by its tag, not its digest, so the base and tuned evals ran on the same
-    image, but the exact digest was not recorded, and both tags have since been rebuilt as 1.3.1. Reproduce with the
+    image. The exact digest was not recorded, and both tags have since been rebuilt as 1.3.1. Reproduce with the
     1.3.0 pins, `halo:hopper-1.3.0` and `halo:vllm-0.32.0-1.3.0`, which `ft/modal_eval.py` now names.
