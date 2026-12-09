@@ -1,6 +1,6 @@
 diff -ru ../src0/gigatoken-0.9.0/Cargo.lock ./Cargo.lock
---- ../src0/gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/Cargo.lock	2026-12-08 19:45:00
++++ ./Cargo.lock	2026-12-08 19:29:31
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -10,8 +10,8 @@ diff -ru ../src0/gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "spm_precompiled",
   "tempfile",
 diff -ru ../src0/gigatoken-0.9.0/Cargo.toml ./Cargo.toml
---- ../src0/gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/Cargo.toml	2026-12-08 19:45:00
++++ ./Cargo.toml	2026-12-08 19:29:31
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -21,8 +21,8 @@ diff -ru ../src0/gigatoken-0.9.0/Cargo.toml ./Cargo.toml
  parquet = { version = "59.1.0", default-features = false, features = [
      "arrow",
 diff -ru ../src0/gigatoken-0.9.0/pyproject.toml ./pyproject.toml
---- ../src0/gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/pyproject.toml	2026-12-08 19:45:00
++++ ./pyproject.toml	2026-12-08 19:29:31
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -42,8 +42,8 @@ diff -ru ../src0/gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
  
 diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
---- ../src0/gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/src/batch.rs	2026-12-08 19:45:00
++++ ./src/batch.rs	2026-12-08 20:23:34
 @@ -612,6 +612,198 @@
      }
  }
@@ -499,8 +499,8 @@ diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  
      /// SentencePiece parallel-vs-serial on REAL text: ~290 MB of OWT
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
---- ../src0/gigatoken-0.9.0/src/bpe/mod.rs	2006-07-23 21:21:28
-+++ ./src/bpe/mod.rs	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/src/bpe/mod.rs	2026-12-08 19:45:00
++++ ./src/bpe/mod.rs	2026-12-08 19:29:31
 @@ -159,6 +159,37 @@
          byte_remapping: Option<&ByteRemapping>,
          vocab_len: usize,
@@ -572,8 +572,8 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
                  dense[((a.0 as usize) << dense_log2) | b.0 as usize] = m.0;
              }
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
---- ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2026-12-08 19:45:00
++++ ./src/bpe/pretoken_cache.rs	2026-12-08 19:29:31
 @@ -344,6 +344,38 @@
          self.len
      }
@@ -614,8 +614,8 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_ca
          self.slots.cap
      }
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiece.rs
---- ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs	2006-07-23 21:21:28
-+++ ./src/bpe/sentencepiece.rs	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs	2026-12-08 19:29:32
++++ ./src/bpe/sentencepiece.rs	2026-12-08 20:23:34
 @@ -768,6 +768,12 @@
          }
      }
@@ -642,22 +642,90 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
      pub fn encode_raw(&mut self, input: &str) -> Vec<TokenId> {
          let mut result = Vec::new();
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
---- ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-08 20:23:36
+--- ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs	2026-12-08 19:45:00
++++ ./src/bpe/tiktoken.rs	2026-12-09 01:44:17
 @@ -2,7 +2,7 @@
  use crate::bpe::{
      ByteRemapping, MergeScratch, PairRankTable, SHORT_MERGE_MAX, bpe_merge_symbols_by_rank,
      bpe_merge_symbols_ranked, bpe_merge_symbols_ranked_slice, bpe_merge_symbols_short_scalar,
 -    bpe_merge_symbols_with_scratch, simple_bpe_merge,
-+    bpe_merge_symbols, bpe_merge_symbols_with_scratch,
++    bpe_merge_symbols, bpe_merge_symbols_with_scratch, ranked_merge_key,
  };
  #[cfg(target_arch = "aarch64")]
  use crate::bpe::bpe_merge_symbols_short_neon;
-@@ -319,6 +319,22 @@
+@@ -174,6 +174,9 @@
+ /// Explicit merge-priority table for rank-mapped vocabularies:
+ /// `ranked_merge_key(a, b)` → `(merged, rank)`. Same shape as the
+ /// SentencePiece engine's merge table.
++/// Halo patch: magic of a BPE snapshot (see [`Tokenizer::bpe_snapshot`]).
++pub const BPE_SNAPSHOT_MAGIC: &[u8; 8] = b"HALOBPE1";
++
+ pub(crate) type RankedMerges = HashMap<u64, (TokenId, u32), rustc_hash::FxBuildHasher>;
+ 
+ /// One added token as configured by the loader: byte content, emitted ID, and
+@@ -285,6 +288,30 @@
+         Self::from_tables(HashMap::default(), Some(ranked_merges), vocab, byte_remapping)
+     }
+ 
++    /// Halo patch: [`Self::new`] followed by [`Self::set_ignore_merges`]`(ignore_merges)`, with the short cache
++    /// seeded once under the final flag instead of seeded by the merge and then rewritten: the same slots and values,
++    /// and an arena with no spills left over from the merge seed, which is what [`Self::from_bpe_snapshot`] rebuilds.
++    pub fn new_with_ignore_merges(
++        merges: HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher>,
++        vocab: Vec<Vec<u8>>,
++        byte_remapping: Option<ByteRemapping>,
++        ignore_merges: bool,
++    ) -> Self {
++        let vocab = vocab.into_iter().map(Into::into).collect();
++        Self::from_tables_with(merges, None, vocab, byte_remapping, ignore_merges)
++    }
++
++    /// Halo patch: [`Self::new_ranked`] seeded once under `ignore_merges`, as [`Self::new_with_ignore_merges`].
++    pub fn new_ranked_with_ignore_merges(
++        ranked_merges: RankedMerges,
++        vocab: Vec<Vec<u8>>,
++        byte_remapping: Option<ByteRemapping>,
++        ignore_merges: bool,
++    ) -> Self {
++        let vocab = vocab.into_iter().map(Into::into).collect();
++        Self::from_tables_with(HashMap::default(), Some(ranked_merges), vocab, byte_remapping, ignore_merges)
++    }
++
+     /// Shared construction tail ([`Self::new`], [`Self::new_ranked`] and
+     /// [`Self::from_ranks`]): derive `vocab_inv` and the pair-rank table
+     /// from the finished merges/vocab, seed the pretoken cache, and
+@@ -296,6 +323,17 @@
+         vocab: Vec<Arc<[u8]>>,
+         byte_remapping: Option<ByteRemapping>,
+     ) -> Self {
++        Self::from_tables_with(merges, ranked_merges, vocab, byte_remapping, false)
++    }
++
++    /// Halo patch: [`Self::from_tables`] with the cache seeded, and the flag set, for `ignore_merges`.
++    fn from_tables_with(
++        merges: HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher>,
++        ranked_merges: Option<RankedMerges>,
++        vocab: Vec<Arc<[u8]>>,
++        byte_remapping: Option<ByteRemapping>,
++        ignore_merges: bool,
++    ) -> Self {
+         let vocab_inv: HashMap<Arc<[u8]>, TokenId, rustc_hash::FxBuildHasher> = vocab
+             .iter()
+             .cloned()
+@@ -314,11 +352,30 @@
+             pair_ranks.as_deref(),
+             &merges,
+             ranked_merges.as_deref(),
+-            false,
++            ignore_merges,
+             &vocab_inv,
              &mut token_arena,
              0,
          );
-+        Self::assemble(merges, pair_ranks, ranked_merges, vocab, vocab_inv, byte_remapping, token_arena, pretoken_cache)
++        let mut tokenizer =
++            Self::assemble(merges, pair_ranks, ranked_merges, vocab, vocab_inv, byte_remapping, token_arena, pretoken_cache);
++        tokenizer.ignore_merges = ignore_merges;
++        tokenizer
 +    }
 +
 +    /// The tokenizer of finished tables, with default pipeline settings
@@ -676,7 +744,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          Tokenizer {
              merges: Arc::new(merges),
              pair_ranks,
-@@ -388,17 +404,19 @@
+@@ -388,17 +445,19 @@
              .filter(|bytes| (1..=15).contains(&bytes.len()))
              .count();
          let mut cache = ShortPretokenCache::with_at_least(n_short, min_slots);
@@ -707,7 +775,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
                  let n = Self::seed_symbols_any(
                      byte_remapping,
                      pair_ranks,
-@@ -409,6 +427,18 @@
+@@ -409,6 +468,18 @@
                      bytes,
                      &mut buf,
                  );
@@ -726,7 +794,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
                  let (val, ext) = Self::pack_val(&buf[..n], token_arena);
                  cache.insert(key, h, val, ext);
              }
-@@ -604,11 +634,14 @@
+@@ -604,11 +675,14 @@
              if token_bytes.len() < 2 {
                  continue;
              }
@@ -744,7 +812,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
              assert_eq!(tokenized.len(), 2);
              merges.insert((tokenized[0], tokenized[1]), TokenId::from(token_idx));
          }
-@@ -617,6 +650,218 @@
+@@ -617,6 +691,481 @@
          Ok(Self::from_tables(merges, None, vocab, byte_remapping))
      }
  
@@ -931,6 +999,269 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 +        out
 +    }
 +
++    /// Halo patch: the BPE snapshot of a tokenizer built from a byte-level tokenizer.json, which
++    /// [`Self::from_bpe_snapshot`] rebuilds without the JSON or a merge: for vocabularies no rank file holds, such as
++    /// Inkling's, where several merges make one token. All little-endian u32 unless said otherwise: `HALOBPE1`; flags
++    /// (bit 0 `ignore_merges`, bit 1 NFC, bit 2 `add_prefix_space`, bit 3 explicit merge ranks); the pretokenizer
++    /// scheme's name as a length and its bytes; the counts of ids `n`, merges `m`, seed exceptions `e` and added
++    /// tokens `a`; `n + 1` byte offsets and the ids' bytes (empty for an id with none); `m` merges as `(left, right,
++    /// merged, rank)`, where rank is the explicit rank (strictly rising) or, without explicit ranks, the merged id
++    /// (rising, ties by pair); `e` seed exceptions as `(id, count, that many ids)`, id ascending: the short (1..=15
++    /// byte) entries whose seed under the tokenizer's own `ignore_merges` is not `[own id]`; then `a` added tokens as
++    /// `(id, flags, length, bytes)`, flags bit 0 lstrip and bit 1 rstrip, in the tokenizer's own order.
++    ///
++    /// Fails where `vocab_inv` is not what [`Self::from_bpe_snapshot`] rebuilds (each byte string to the last id
++    /// holding it), as after [`Self::add_special_token`] gave a duplicated string a lower id: the file does not record
++    /// such overrides.
++    pub fn bpe_snapshot(&self) -> Result<Vec<u8>> {
++        let mut last_ids: HashMap<&[u8], TokenId, rustc_hash::FxBuildHasher> =
++            HashMap::with_capacity_and_hasher(self.vocab.len(), rustc_hash::FxBuildHasher);
++        for (id, bytes) in self.vocab.iter().enumerate() {
++            last_ids.insert(bytes, TokenId(id as u32));
++        }
++        // The empty string (ids with no bytes) is skipped: no lookup reads it, and growing the vocabulary moves it.
++        eyre::ensure!(
++            self.vocab_inv.len() == last_ids.len()
++                && self.vocab_inv.iter().all(|(bytes, id)| bytes.is_empty() || last_ids.get(&bytes[..]) == Some(id)),
++            "a BPE snapshot rebuilds each byte string's id as the last id holding it, and this tokenizer's differ"
++        );
++        let ranked = self.ranked_merges.as_deref();
++        let mut merges: Vec<(u32, u32, u32, u32)> = match ranked {
++            Some(rm) => rm
++                .iter()
++                .map(|(&key, &(merged, rank))| ((key >> 32) as u32, key as u32, merged.0, rank))
++                .collect(),
++            None => self.merges.iter().map(|(&(a, b), &merged)| (a.0, b.0, merged.0, merged.0)).collect(),
++        };
++        merges.sort_unstable_by_key(|&(a, b, _, rank)| (rank, a, b));
++        let mut exceptions: Vec<(u32, Vec<TokenId>)> = Vec::new();
++        let mut buf = [TokenId(0); SHORT_MERGE_MAX];
++        for (id, bytes) in self.vocab.iter().enumerate() {
++            if !(1..=15).contains(&bytes.len()) {
++                continue;
++            }
++            let n = Self::seed_symbols_any(
++                self.byte_remapping.as_ref(),
++                self.pair_ranks.as_deref(),
++                &self.merges,
++                ranked,
++                self.ignore_merges,
++                &self.vocab_inv,
++                bytes,
++                &mut buf,
++            );
++            if buf[..n] != [TokenId(id as u32)] {
++                exceptions.push((id as u32, buf[..n].to_vec()));
++            }
++        }
++        let flags = self.ignore_merges as u32
++            | (self.normalize_nfc as u32) << 1
++            | (self.add_prefix_space as u32) << 2
++            | (ranked.is_some() as u32) << 3;
++        let scheme = self.pretokenizer_type.name().as_bytes();
++        let mut out = Vec::new();
++        let put = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
++        out.extend_from_slice(BPE_SNAPSHOT_MAGIC);
++        put(&mut out, flags);
++        put(&mut out, scheme.len() as u32);
++        out.extend_from_slice(scheme);
++        for count in [self.vocab.len(), merges.len(), exceptions.len(), self.added_tokens.len()] {
++            put(&mut out, u32::try_from(count)?);
++        }
++        let mut offset = 0u32;
++        put(&mut out, offset);
++        for bytes in self.vocab.iter() {
++            offset = offset
++                .checked_add(u32::try_from(bytes.len())?)
++                .ok_or_else(|| eyre::eyre!("the vocabulary's bytes overflow u32 offsets"))?;
++            put(&mut out, offset);
++        }
++        for bytes in self.vocab.iter() {
++            out.extend_from_slice(bytes);
++        }
++        for (left, right, merged, rank) in merges {
++            for v in [left, right, merged, rank] {
++                put(&mut out, v);
++            }
++        }
++        for (id, symbols) in &exceptions {
++            put(&mut out, *id);
++            put(&mut out, symbols.len() as u32);
++            for t in symbols {
++                put(&mut out, t.0);
++            }
++        }
++        for t in &self.added_tokens {
++            put(&mut out, t.id.0);
++            put(&mut out, t.lstrip as u32 | (t.rstrip as u32) << 1);
++            put(&mut out, u32::try_from(t.content.len())?);
++            out.extend_from_slice(&t.content);
++        }
++        Ok(out)
++    }
++
++    /// Halo patch: the tokenizer [`Self::bpe_snapshot`] wrote `raw` from, rebuilt without the JSON and without
++    /// running a merge: the ids' bytes, the merge table (each merge checked to join two ids' bytes into its
++    /// result's, in rising rank, and its pair-rank table where its merges follow its ids), `vocab_inv` and the short
++    /// cache from the recorded seed exceptions are built side by side, then the flags, the scheme and the added
++    /// tokens are set as the tokenizer.json build sets them. The cache's slots and values, its arena and the
++    /// added-token state come out as the json build leaves them (see [`Self::seed_state_digest`]).
++    pub fn from_bpe_snapshot(raw: &[u8]) -> Result<Self> {
++        fn take<'a>(raw: &'a [u8], at: &mut usize, len: usize) -> Result<&'a [u8]> {
++            let end = at
++                .checked_add(len)
++                .filter(|&end| end <= raw.len())
++                .ok_or_else(|| eyre::eyre!("not a BPE snapshot: truncated"))?;
++            let slice = &raw[*at..end];
++            *at = end;
++            Ok(slice)
++        }
++        let bad = |what: &str| eyre::eyre!("not a BPE snapshot: {what}");
++        let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
++        let mut at = 0usize;
++        eyre::ensure!(take(raw, &mut at, 8)? == BPE_SNAPSHOT_MAGIC.as_slice(), bad("no HALOBPE1 magic"));
++        let flags = word(take(raw, &mut at, 4)?);
++        eyre::ensure!(flags < 16, bad("unknown flags"));
++        let explicit_ranks = flags & 8 != 0;
++        let scheme_len = word(take(raw, &mut at, 4)?) as usize;
++        let scheme_name =
++            std::str::from_utf8(take(raw, &mut at, scheme_len)?).map_err(|_| bad("scheme name is not UTF-8"))?;
++        let scheme = PretokenizerType::from_name(scheme_name)
++            .ok_or_else(|| eyre::eyre!("BPE snapshot names an unknown pretokenizer scheme {scheme_name:?}"))?;
++        let counts = take(raw, &mut at, 16)?;
++        let (n, n_merges, n_exceptions, n_added) = (
++            word(&counts[0..]) as usize,
++            word(&counts[4..]) as usize,
++            word(&counts[8..]) as usize,
++            word(&counts[12..]) as usize,
++        );
++        let offsets =
++            take(raw, &mut at, n.checked_add(1).and_then(|k| k.checked_mul(4)).ok_or_else(|| bad("id count"))?)?;
++        let offset = |i: usize| word(&offsets[i * 4..]) as usize;
++        eyre::ensure!(offset(0) == 0, bad("offsets do not start at 0"));
++        for i in 1..=n {
++            eyre::ensure!(offset(i - 1) <= offset(i), bad("offsets fall"));
++        }
++        let bytes = take(raw, &mut at, offset(n))?;
++        let merge_words = take(raw, &mut at, n_merges.checked_mul(16).ok_or_else(|| bad("merge count"))?)?;
++        // Capped by what the rest of the file can hold, so a damaged count is refused as truncated, not allocated.
++        let mut exceptions = Vec::with_capacity(n_exceptions.min((raw.len() - at) / 8));
++        let mut last = None;
++        for _ in 0..n_exceptions {
++            let head = take(raw, &mut at, 8)?;
++            let (id, count) = (word(head), word(&head[4..]) as usize);
++            eyre::ensure!(
++                last.is_none_or(|l| l < id) && (id as usize) < n,
++                bad("a seed exception is out of order or past the ids")
++            );
++            let len = offset(id as usize + 1) - offset(id as usize);
++            eyre::ensure!(
++                (1..=15).contains(&len) && (1..SHORT_MERGE_MAX).contains(&count),
++                bad("a seed exception is not a short entry's seed")
++            );
++            let symbols =
++                take(raw, &mut at, 4 * count)?.chunks_exact(4).map(|c| TokenId(word(c))).collect::<Vec<_>>();
++            eyre::ensure!(symbols.iter().all(|t| (t.0 as usize) < n), bad("a seed exception names an id past the ids"));
++            exceptions.push((id, symbols));
++            last = Some(id);
++        }
++        let mut added = Vec::with_capacity(n_added.min((raw.len() - at) / 12));
++        for _ in 0..n_added {
++            let head = take(raw, &mut at, 12)?;
++            let (id, tflags, len) = (word(head), word(&head[4..]), word(&head[8..]) as usize);
++            eyre::ensure!(tflags < 4, bad("unknown added-token flags"));
++            added.push(AddedTokenDef {
++                content: take(raw, &mut at, len)?.into(),
++                id: TokenId(id),
++                lstrip: tflags & 1 != 0,
++                rstrip: tflags & 2 != 0,
++            });
++        }
++        eyre::ensure!(at == raw.len(), bad("trailing bytes"));
++        let vocab: Vec<Arc<[u8]>> = {
++            use rayon::prelude::*;
++            (0..n).into_par_iter().with_min_len(8192).map(|i| Arc::from(&bytes[offset(i)..offset(i + 1)])).collect()
++        };
++        let byte_remapping = ByteRemapping::from_byte_vocab(&vocab)?;
++        // Each merge record, checked: its ids exist, its parts' bytes join to its result's, its rank rises.
++        let records = || {
++            let vocab = &vocab;
++            let mut last: Option<(u32, u32, u32)> = None;
++            merge_words.chunks_exact(16).map(move |m| -> Result<(u32, u32, u32, u32)> {
++                let (left, right, merged, rank) = (word(m), word(&m[4..]), word(&m[8..]), word(&m[12..]));
++                let rises = match last {
++                    None => true,
++                    Some((r, _, _)) if explicit_ranks => r < rank,
++                    Some(prev) => prev < (rank, left, right),
++                };
++                eyre::ensure!(rises, bad("merge ranks do not rise"));
++                eyre::ensure!(explicit_ranks || rank == merged, bad("a merge's rank is not its result's id"));
++                last = Some((rank, left, right));
++                let part = |id: u32| vocab.get(id as usize).ok_or_else(|| bad("a merge names an id past the ids"));
++                let (l, r, joined) = (part(left)?, part(right)?, part(merged)?);
++                eyre::ensure!(
++                    !l.is_empty()
++                        && !r.is_empty()
++                        && l.len() + r.len() == joined.len()
++                        && joined.starts_with(l)
++                        && joined.ends_with(r),
++                    bad("a merge does not join its parts' bytes into its result's")
++                );
++                Ok((left, right, merged, rank))
++            })
++        };
++        type IdMerges = HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher>;
++        let build_merges = || -> Result<(IdMerges, Option<Arc<PairRankTable>>, Option<RankedMerges>)> {
++            if explicit_ranks {
++                let mut ranked: RankedMerges = HashMap::with_capacity_and_hasher(n_merges, rustc_hash::FxBuildHasher);
++                for record in records() {
++                    let (left, right, merged, rank) = record?;
++                    eyre::ensure!(
++                        ranked.insert(ranked_merge_key(TokenId(left), TokenId(right)), (TokenId(merged), rank)).is_none(),
++                        bad("a merge pair repeats")
++                    );
++                }
++                Ok((HashMap::default(), None, Some(ranked)))
++            } else {
++                let mut merges: IdMerges = HashMap::with_capacity_and_hasher(n_merges, rustc_hash::FxBuildHasher);
++                for record in records() {
++                    let (left, right, merged, _) = record?;
++                    eyre::ensure!(
++                        merges.insert((TokenId(left), TokenId(right)), TokenId(merged)).is_none(),
++                        bad("a merge pair repeats")
++                    );
++                }
++                let pair_ranks = PairRankTable::build(&merges, byte_remapping.as_ref(), vocab.len()).map(Arc::new);
++                Ok((merges, pair_ranks, None))
++            }
++        };
++        let (built, (vocab_inv, (token_arena, pretoken_cache))) = rayon::join(build_merges, || {
++            rayon::join(
++                || -> HashMap<Arc<[u8]>, TokenId, rustc_hash::FxBuildHasher> {
++                    vocab.iter().cloned().zip((0..).map(TokenId::from)).collect()
++                },
++                || Self::known_seed_pretoken_cache(&vocab, &exceptions),
++            )
++        });
++        let (merges, pair_ranks, ranked) = built?;
++        let mut tokenizer = Self::assemble(
++            merges,
++            pair_ranks,
++            ranked.map(Arc::new),
++            vocab,
++            vocab_inv,
++            byte_remapping,
++            token_arena,
++            pretoken_cache,
++        );
++        tokenizer.pretokenizer_type = scheme;
++        tokenizer.ignore_merges = flags & 1 != 0;
++        tokenizer.normalize_nfc = flags & 2 != 0;
++        tokenizer.add_prefix_space = flags & 4 != 0;
++        tokenizer.set_added_tokens(added);
++        Ok(tokenizer)
++    }
++
 +    /// Halo patch: the pair-rank table's answer for `(a, b)` (`None` without
 +    /// one), to check two builds' tables against each other.
 +    #[doc(hidden)]
@@ -963,7 +1294,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
      /// Create a new tokenizer sharing the same model data but with a
      /// freshly seeded cache (no encoded pretokens beyond the vocab seed).
      /// Useful for per-thread encoding in parallel.
-@@ -651,18 +896,31 @@
+@@ -651,18 +1200,31 @@
              .next_power_of_two();
          let arena_cap = (expected_bytes / 256).min(1 << 24);
          let long_cap = (expected_bytes / 8192).min(1 << 20);
@@ -1007,7 +1338,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // The vocab seed above holds the plain seed encoding of every short
          // byte string (merge result, or own ID under `ignore_merges`);
          // re-apply the added-token `[id]` overwrites so the fork's cache
-@@ -862,6 +1120,63 @@
+@@ -862,6 +1424,63 @@
          self.set_added_tokens(added);
      }
  
@@ -1071,7 +1402,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
      /// Size of the vocabulary: one greater than the largest token ID,
      /// including added tokens (IDs with no assigned content count too).
      pub fn vocab_size(&self) -> usize {
-@@ -1462,6 +1777,53 @@
+@@ -1462,6 +2081,53 @@
      /// overwrites). Regression test for the three-way disagreement where
      /// the parent kept the stale seed entry (old ID) while a fork's
      /// descending reseed picked the new ID.
@@ -1126,8 +1457,8 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
      fn add_special_token_duplicate_content_agrees_across_forks() {
          let encode = |t: &mut Tokenizer, input: &[u8]| -> Vec<TokenId> {
 diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
---- ../src0/gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/src/lib.rs	2026-12-08 19:45:00
++++ ./src/lib.rs	2026-12-09 01:24:46
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -1155,7 +1486,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
          model_path: PathBuf,
          config_path: PathBuf,
          pretokenizer: &str,
-@@ -86,13 +88,82 @@
+@@ -86,13 +88,103 @@
                   gpt2, gpt4, qwen2, qwen35, olmo3, deepseek_v3, o200k, nemotron, kimi"
              ))
          })?;
@@ -1235,11 +1566,32 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +        PyBytes::new(py, &out)
 +    }
 +
++    /// Halo patch: the BPE snapshot of this tokenizer.json build, which from_bpe_snapshot reads: the merge table
++    /// with every merge into a token (a rank file holds one per token), the seed and the added tokens.
++    fn _bpe_snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
++        let out = self.tokenizer.bpe_snapshot()?;
++        Ok(PyBytes::new(py, &out))
++    }
++
++    /// Halo patch: the tokenizer a BPE snapshot file (as _bpe_snapshot writes it) was written from, built without
++    /// its tokenizer.json and with the GIL released; ValueError for a file that is not one.
++    #[staticmethod]
++    fn from_bpe_snapshot(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
++        let raw = std::fs::read(&path)?;
++        let tokenizer = py
++            .detach(|| bpe::Tokenizer::from_bpe_snapshot(&raw))
++            .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("{}: {e}", path.display())))?;
++        Ok(Self {
++            tokenizer,
++            workers: WorkerPool::new(),
++        })
++    }
++
 +    #[staticmethod]
      fn from_hf(path: PathBuf) -> PyResult<Self> {
          Ok(Self {
              tokenizer: load_tokenizer::hf::load_hf_bpe(&path)?,
-@@ -146,6 +217,32 @@
+@@ -146,6 +238,32 @@
          })
      }
  
@@ -1272,7 +1624,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      /// encode_batch returned as plain Python lists (one list of ints per
      /// document), assembled in Rust for callers that need lists — same
      /// inputs and `parallel` keyword as encode_batch, which would otherwise
-@@ -268,6 +365,8 @@
+@@ -268,6 +386,8 @@
      /// Pretoken cache + scratch for single-document `encode`, persisting
      /// across calls (parallel paths use per-worker states instead).
      state: bpe::sentencepiece::EncodeState,
@@ -1281,7 +1633,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
  }
  
  impl SentencePieceTokenizer {
-@@ -294,7 +393,7 @@
+@@ -294,7 +414,7 @@
                      .map(|d| unsafe { std::str::from_utf8_unchecked(d) })
                      .collect();
                  if parallel {
@@ -1290,7 +1642,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
                  } else {
                      sp_encode_docs_ragged_serial(&self.tokenizer, &texts)
                  }
-@@ -332,6 +431,7 @@
+@@ -332,6 +452,7 @@
          Ok(Self {
              tokenizer: load_tokenizer::hf::load_hf_sentencepiece(&path)?,
              state: bpe::sentencepiece::EncodeState::new(),
@@ -1298,7 +1650,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
          })
      }
  
-@@ -351,6 +451,43 @@
+@@ -351,6 +472,43 @@
          })
      }
  
@@ -1342,7 +1694,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      /// See BPETokenizer.encode_batch_list: the same lists-built-in-Rust
      /// batch encode, for the SentencePiece backend.
      #[pyo3(signature = (inputs, *, parallel = true))]
-@@ -488,7 +625,7 @@
+@@ -488,7 +646,7 @@
  /// Load a tokenizer from in-memory HuggingFace `tokenizer.json` contents
  /// (str or bytes). Returns a SentencePieceTokenizer when the model uses
  /// byte_fallback, a BPETokenizer otherwise — the same split as the two
@@ -1351,7 +1703,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
  #[pyfunction]
  fn load_hf_json(py: Python<'_>, data: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
      let backed_str;
-@@ -505,7 +642,8 @@
+@@ -505,7 +663,8 @@
              data.get_type()
          )));
      };
@@ -1361,7 +1713,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
          load_tokenizer::hf::HfTokenizer::Bpe(tokenizer) => Ok(Py::new(
              py,
              BPETokenizer {
-@@ -519,6 +657,7 @@
+@@ -519,6 +678,7 @@
              SentencePieceTokenizer {
                  tokenizer,
                  state: bpe::sentencepiece::EncodeState::new(),
@@ -1369,7 +1721,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
              },
          )?
          .into_any()),
-@@ -529,8 +668,55 @@
+@@ -529,8 +689,55 @@
  // Module registration
  // ---------------------------------------------------------------------------
  
@@ -1426,7 +1778,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add("SpecialTokenFound", py.get_type::<SpecialTokenFound>())?;
      m.add_function(wrap_pyfunction!(train_bpe, m)?)?;
      m.add_class::<FileSource>()?;
-@@ -547,6 +733,7 @@
+@@ -547,6 +754,7 @@
      m.add_function(wrap_pyfunction!(pretokenizer, m)?)?;
      m.add_function(wrap_pyfunction!(pretokenized_counts, m)?)?;
      m.add_function(wrap_pyfunction!(load_hf_json, m)?)?;
@@ -1434,9 +1786,345 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::hub_file, m)?)?;
      m.add_function(wrap_pyfunction!(bindings::hub::looks_like_repo_id, m)?)?;
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
+diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/hf.rs
+--- ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs	2026-12-08 19:29:32
++++ ./src/load_tokenizer/hf.rs	2026-12-09 01:38:28
+@@ -753,7 +753,8 @@
+         for (id_a, id_b, id_merged) in entries {
+             merges.entry((id_a, id_b)).or_insert(id_merged);
+         }
+-        bpe::tiktoken::Tokenizer::new(merges, vocab, byte_remapping)
++        // Halo patch: seeded once under the file's ignore_merges (the set_ignore_merges below is then a no-op).
++        bpe::tiktoken::Tokenizer::new_with_ignore_merges(merges, vocab, byte_remapping, tj.model.ignore_merges)
+     } else {
+         let mut merges: bpe::tiktoken::RankedMerges =
+             HashMap::with_capacity_and_hasher(entries.len(), FxBuildHasher);
+@@ -762,7 +763,8 @@
+                 .entry(bpe::ranked_merge_key(id_a, id_b))
+                 .or_insert((id_merged, rank as u32));
+         }
+-        bpe::tiktoken::Tokenizer::new_ranked(merges, vocab, byte_remapping)
++        // Halo patch: seeded once under the file's ignore_merges (the set_ignore_merges below is then a no-op).
++        bpe::tiktoken::Tokenizer::new_ranked_with_ignore_merges(merges, vocab, byte_remapping, tj.model.ignore_merges)
+     };
+     tokenizer.set_pretokenizer_type(detect_pretokenizer_type(&tj.pre_tokenizer)?);
+     tokenizer.set_normalize_nfc(detect_nfc_normalizer(&tj.normalizer)?);
+@@ -1032,5 +1034,312 @@
+         eprintln!("Encoded {} bytes -> {:?}", text.len(), token_ids);
+         let decoded: Vec<u8> = tokenizer.decode(&token_ids).collect();
+         assert_eq!(decoded, text);
++    }
++
++    // Halo patch: the BPE snapshot of a byte-level tokenizer.json build.
++
++    const SNAPSHOT_ADDED: &str = r#"{"id": 312, "content": "<|end|>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
++        {"id": 313, "content": "qqq", "single_word": false, "lstrip": true, "rstrip": false, "normalized": false, "special": false}"#;
++    const SNAPSHOT_PRETOK: &str = r#"{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}"#;
++
++    fn with_ignore_merges(json: Vec<u8>, ignore_merges: bool) -> Vec<u8> {
++        String::from_utf8(json)
++            .unwrap()
++            .replacen(r#""type": "BPE","#, &format!(r#""type": "BPE", "ignore_merges": {ignore_merges},"#), 1)
++            .into_bytes()
++    }
++
++    /// Inkling's shape: merges listed in result-id order, so the json build takes ids as ranks, with several merges
++    /// into one token ("t"+"he" and "th"+"e" into "the" 260), a part above its result ("he" 262 in "the" 260),
++    /// words only `ignore_merges` reaches (short "qqq" and "oll", the 17-byte "abcdefghijklmnopq") and an added
++    /// token whose content duplicates a vocab word ("qqq" at 313, so the seed of 308 is `[313]`). One rank file
++    /// row per token cannot hold it.
++    fn id_ordered_fixture(ignore_merges: bool) -> Vec<u8> {
++        let json = byte_level_json_with_pretok(
++            &[
++                ("the", 260),
++                ("th", 261),
++                ("he", 262),
++                ("ll", 263),
++                ("hell", 264),
++                ("hello", 265),
++                ("qqq", 308),
++                ("oll", 310),
++                ("abcdefghijklmnopq", 311),
++            ],
++            &[
++                ("t", "he"),
++                ("th", "e"),
++                ("t", "h"),
++                ("h", "e"),
++                ("l", "l"),
++                ("he", "ll"),
++                ("hell", "o"),
++            ],
++            SNAPSHOT_ADDED,
++            SNAPSHOT_PRETOK,
++        );
++        with_ignore_merges(json, ignore_merges)
++    }
++
++    /// Explicit merge ranks (merges not in result-id order: "he" 300 first, then "the" 260), with the same
++    /// whole-word, added-token and two-merges-into-one-token cases, and a merge listed before the merge that makes
++    /// its part ("x"+"yz" before "y"+"z").
++    fn ranked_fixture(ignore_merges: bool) -> Vec<u8> {
++        let json = byte_level_json_with_pretok(
++            &[
++                ("the", 260),
++                ("he", 300),
++                ("th", 301),
++                ("ll", 302),
++                ("hell", 303),
++                ("hello", 304),
++                ("xyz", 306),
++                ("yz", 307),
++                ("qqq", 308),
++                ("oll", 310),
++                ("abcdefghijklmnopq", 311),
++            ],
++            &[
++                ("h", "e"),
++                ("t", "he"),
++                ("t", "h"),
++                ("th", "e"),
++                ("l", "l"),
++                ("he", "ll"),
++                ("hell", "o"),
++                ("x", "yz"),
++                ("y", "z"),
++            ],
++            SNAPSHOT_ADDED,
++            SNAPSHOT_PRETOK,
++        );
++        with_ignore_merges(json, ignore_merges)
++    }
++
++    const SNAPSHOT_TEXTS: &[&str] = &[
++        "the hello xyz qqq oll abcdefghijklmnopq <|end|> hell the",
++        "thethe xyzyz yz hellohello",
++        "qqq",
++        "oll",
++        "abcdefghijklmnopq",
++        "hello<|end|>qqq",
++        "h\u{e9}llo w\u{f6}rld \u{1f680} \u{4e2d}\u{6587}",
++        "",
++        " ",
++        "\n\n  trailing  ",
++    ];
++
++    fn json_built(json: &[u8]) -> bpe::tiktoken::Tokenizer {
++        match load_hf_slice(json).unwrap() {
++            HfTokenizer::Bpe(tok) => tok,
++            HfTokenizer::SentencePiece(_) => panic!("fixture is byte-level"),
++        }
++    }
++
++    fn snapshot_fixtures() -> Vec<(&'static str, bool, Vec<u8>)> {
++        let mut out = Vec::new();
++        for ignore_merges in [true, false] {
++            out.push(("id-ordered", ignore_merges, id_ordered_fixture(ignore_merges)));
++            out.push(("ranked", ignore_merges, ranked_fixture(ignore_merges)));
++        }
++        out
++    }
++
++    #[test]
++    fn bpe_snapshot_rebuilds_the_json_built_encoder() {
++        for (shape, ignore_merges, json) in snapshot_fixtures() {
++            let case = format!("{shape}, ignore_merges={ignore_merges}");
++            let mut built = json_built(&json);
++            let snapshot = built.bpe_snapshot().unwrap();
++            assert_eq!(&snapshot[..8], bpe::tiktoken::BPE_SNAPSHOT_MAGIC);
++            assert_eq!(snapshot[8] & 8 != 0, shape == "ranked", "{case}: explicit-rank flag");
++            let mut rebuilt = bpe::tiktoken::Tokenizer::from_bpe_snapshot(&snapshot).unwrap();
++            assert_eq!(rebuilt.seed_state_digest(), built.seed_state_digest(), "{case}");
++            assert_eq!(rebuilt.bpe_snapshot().unwrap(), snapshot, "{case}");
++            assert_eq!(rebuilt.vocab_size(), built.vocab_size(), "{case}");
++            assert_eq!(rebuilt.pretokenizer_type(), built.pretokenizer_type(), "{case}");
++            for (a, b) in [(97, 98), (116, 104), (104, 101), (116, 262), (116, 300), (261, 101), (301, 101)] {
++                assert_eq!(rebuilt.pair_rank(a, b), built.pair_rank(a, b), "{case}: pair ({a}, {b})");
++            }
++            for text in SNAPSHOT_TEXTS {
++                assert_eq!(encode_bpe(&mut rebuilt, text), encode_bpe(&mut built, text), "{case}: {text:?}");
++            }
++            // The pooled batch pass forks workers from each; their rows agree too.
++            let docs: Vec<&[u8]> = SNAPSHOT_TEXTS.iter().map(|t| t.as_bytes()).collect();
++            assert_eq!(
++                crate::batch::encode_docs_with_eos_i64(&crate::batch::WorkerPool::new(), &rebuilt, &docs, 7),
++                crate::batch::encode_docs_with_eos_i64(&crate::batch::WorkerPool::new(), &built, &docs, 7),
++                "{case}"
++            );
++        }
++    }
++
++    #[test]
++    fn bpe_snapshot_keeps_ignore_merges_words_and_every_merge_into_a_token() {
++        for fixture in [id_ordered_fixture, ranked_fixture] {
++            let load = |ignore_merges: bool| {
++                bpe::tiktoken::Tokenizer::from_bpe_snapshot(&json_built(&fixture(ignore_merges)).bpe_snapshot().unwrap())
++                    .unwrap()
++            };
++            let (mut ignoring, mut merging) = (load(true), load(false));
++            // Whole words only ignore_merges reaches: their own ids, short ("oll") and past the 15-byte cache.
++            assert_eq!(encode_bpe(&mut ignoring, "oll"), vec![310]);
++            assert_eq!(encode_bpe(&mut merging, "oll")[0], b'o' as u32);
++            assert_eq!(encode_bpe(&mut ignoring, "abcdefghijklmnopq"), vec![311]);
++            assert_eq!(encode_bpe(&mut merging, "abcdefghijklmnopq").len(), 17);
++            // "qqq" is an added token (313) as well as vocab word 308: the added token wins in both.
++            assert_eq!(encode_bpe(&mut ignoring, "qqq"), vec![313]);
++            assert_eq!(encode_bpe(&mut merging, "qqq"), vec![313]);
++            // "the" (260, below its parts' ids) by the merges alone.
++            assert_eq!(encode_bpe(&mut merging, "the"), vec![260]);
++            assert_eq!(encode_bpe(&mut merging, "hello").len(), 1);
++        }
++        // Both merges into "the" survive the id-ordered snapshot: 7 merges for 6 merged tokens.
++        let built = json_built(&id_ordered_fixture(false));
++        let snapshot = built.bpe_snapshot().unwrap();
++        let rebuilt = bpe::tiktoken::Tokenizer::from_bpe_snapshot(&snapshot).unwrap();
++        assert_eq!(rebuilt.merges.len(), 7);
++        assert_eq!(rebuilt.merges.get(&(TokenId(116), TokenId(262))), Some(&TokenId(260)));
++        assert_eq!(rebuilt.merges.get(&(TokenId(261), TokenId(101))), Some(&TokenId(260)));
++    }
++
++    #[test]
++    fn a_bpe_snapshot_is_refused_where_an_added_token_gave_a_duplicated_string_a_lower_id() {
++        // An added token after the build that duplicates "oll" (310) at a higher, empty id: vocab_inv then names
++        // the last id holding it, as the rebuild does, so the snapshot is written and rebuilds the same encoder.
++        let mut higher = json_built(&id_ordered_fixture(true));
++        higher.add_special_tokens(vec![(b"oll".to_vec(), TokenId(400))]);
++        let snapshot = higher.bpe_snapshot().unwrap();
++        let mut rebuilt = bpe::tiktoken::Tokenizer::from_bpe_snapshot(&snapshot).unwrap();
++        assert_eq!(rebuilt.seed_state_digest(), higher.seed_state_digest());
++        assert_eq!(encode_bpe(&mut rebuilt, "oll the"), encode_bpe(&mut higher, "oll the"));
++        // At a lower, empty id (309) it takes "oll" over in vocab_inv, which the file cannot record: refused.
++        let mut lower = json_built(&id_ordered_fixture(true));
++        lower.add_special_tokens(vec![(b"oll".to_vec(), TokenId(309))]);
++        let err = lower.bpe_snapshot().unwrap_err().to_string();
++        assert!(err.contains("last id"), "{err}");
++    }
++
++    #[test]
++    fn a_bpe_snapshot_with_a_damaged_count_is_refused_as_truncated() {
++        let snapshot = json_built(&ranked_fixture(true)).bpe_snapshot().unwrap();
++        let built = json_built(&ranked_fixture(true));
++        let counts = 8 + 4 + 4 + built.pretokenizer_type().name().len();
++        for field in [8, 12] {
++            let mut damaged = snapshot.clone();
++            damaged[counts + field..counts + field + 4].copy_from_slice(&u32::MAX.to_le_bytes());
++            let err = bpe::tiktoken::Tokenizer::from_bpe_snapshot(&damaged).map(|_| ()).unwrap_err().to_string();
++            assert!(err.contains("truncated") || err.contains("seed exception"), "count at {field}: {err}");
++        }
++    }
++
++    #[test]
++    fn seeding_once_under_ignore_merges_encodes_as_seeding_then_flipping() {
++        for fixture in [id_ordered_fixture, ranked_fixture] {
++            let mut seeded_once = json_built(&fixture(true));
++            // The json build before the patch: seeded by the merge, then rewritten by set_ignore_merges.
++            let mut flipped = json_built(&fixture(false));
++            flipped.set_ignore_merges(true);
++            for text in SNAPSHOT_TEXTS {
++                assert_eq!(encode_bpe(&mut seeded_once, text), encode_bpe(&mut flipped, text), "{text:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn a_damaged_bpe_snapshot_is_refused() {
++        for (shape, _, json) in snapshot_fixtures() {
++            let built = json_built(&json);
++            let snapshot = built.bpe_snapshot().unwrap();
++            let load = |raw: &[u8]| bpe::tiktoken::Tokenizer::from_bpe_snapshot(raw).map(|_| ()).map_err(|e| e.to_string());
++            assert!(load(&snapshot).is_ok());
++            assert!(load(&snapshot[..snapshot.len() - 1]).unwrap_err().contains("truncated"), "{shape}");
++            let mut trailing = snapshot.clone();
++            trailing.push(0);
++            assert!(load(&trailing).unwrap_err().contains("trailing"), "{shape}");
++            let mut magic = snapshot.clone();
++            magic[7] = b'9';
++            assert!(load(&magic).unwrap_err().contains("magic"), "{shape}");
++            // The first merge record follows the header, scheme, counts, offsets and bytes.
++            let scheme = built.pretokenizer_type().name().len();
++            let bytes: usize = built.vocab_entries().map(|(_, b)| b.len()).sum();
++            let first = 8 + 4 + 4 + scheme + 16 + (built.vocab_size() + 1) * 4 + bytes;
++            let mut wrong_result = snapshot.clone();
++            wrong_result[first..first + 4].copy_from_slice(&(b'z' as u32).to_le_bytes());
++            assert!(load(&wrong_result).unwrap_err().contains("join"), "{shape}");
++            let mut falling = snapshot.clone();
++            let counts = 8 + 4 + 4 + scheme;
++            let n_merges = u32::from_le_bytes(snapshot[counts + 4..counts + 8].try_into().unwrap()) as usize;
++            let last = first + 16 * (n_merges - 1);
++            falling[last + 12..last + 16].copy_from_slice(&0u32.to_le_bytes());
++            let err = load(&falling).unwrap_err();
++            assert!(err.contains("rise") || err.contains("result's id"), "{shape}: {err}");
++        }
++    }
++
++    /// Halo patch: the BPE snapshot of a real tokenizer.json (`HALO_SNAPSHOT_JSON`, e.g. Inkling 2 Small's) timed
++    /// against its json build, and their rows checked equal on the first 20,000 texts of a Parquet `text` column
++    /// (`HALO_SNAPSHOT_SAMPLE`). Run with `cargo test --release --lib bpe_snapshot_of_a_real -- --ignored --nocapture`.
++    #[test]
++    #[ignore]
++    fn bpe_snapshot_of_a_real_tokenizer_json() {
++        use std::time::Instant;
++        let json = std::fs::read(std::env::var("HALO_SNAPSHOT_JSON").unwrap()).unwrap();
++        let time = |what: &str, f: &mut dyn FnMut()| {
++            let mut best = f64::MAX;
++            for _ in 0..3 {
++                let t = Instant::now();
++                f();
++                best = best.min(t.elapsed().as_secs_f64());
++            }
++            eprintln!("{what}: best of 3 {:.1} ms", best * 1e3);
++        };
++        let mut built = None;
++        time("json build (seeded once)", &mut || built = Some(json_built(&json)));
++        let built = built.unwrap();
++        let unflagged = String::from_utf8(json.clone()).unwrap().replacen(r#""ignore_merges": true"#, r#""ignore_merges": false"#, 1);
++        let mut flipped = None;
++        time("json build (merge seed, then set_ignore_merges)", &mut || {
++            let mut t = json_built(unflagged.as_bytes());
++            t.set_ignore_merges(true);
++            flipped = Some(t);
++        });
++        let flipped = flipped.unwrap();
++        let snapshot = built.bpe_snapshot().unwrap();
++        eprintln!("snapshot: {} bytes", snapshot.len());
++        if let Ok(out) = std::env::var("HALO_SNAPSHOT_OUT") {
++            std::fs::write(out, &snapshot).unwrap();
++        }
++        let mut rebuilt = None;
++        time("snapshot load", &mut || rebuilt = Some(bpe::tiktoken::Tokenizer::from_bpe_snapshot(&snapshot).unwrap()));
++        let rebuilt = rebuilt.unwrap();
++        assert_eq!(rebuilt.seed_state_digest(), built.seed_state_digest());
++        assert_eq!(rebuilt.bpe_snapshot().unwrap(), snapshot);
++
++        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
++        let file = std::fs::File::open(std::env::var("HALO_SNAPSHOT_SAMPLE").unwrap()).unwrap();
++        let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap().with_batch_size(20_000).build().unwrap();
++        let mut texts: Vec<String> = Vec::new();
++        for batch in reader {
++            let batch = batch.unwrap();
++            let column = batch.column_by_name("text").unwrap();
++            let strings = column.as_any().downcast_ref::<arrow_array::StringArray>().unwrap();
++            texts.extend(strings.iter().map(|s| s.unwrap_or_default().to_string()));
++            if texts.len() >= 20_000 {
++                break;
++            }
++        }
++        texts.truncate(20_000);
++        let docs: Vec<&[u8]> = texts.iter().map(|t| t.as_bytes()).collect();
++        let rows = |tok: &bpe::tiktoken::Tokenizer, what: &str| {
++            let t = Instant::now();
++            let out = crate::batch::encode_docs_with_eos_i64(&crate::batch::WorkerPool::new(), tok, &docs, -1).unwrap();
++            eprintln!("{what}: {} ids in {:.0} ms", out.0.len(), t.elapsed().as_secs_f64() * 1e3);
++            out
++        };
++        let want = rows(&built, "json-built rows");
++        assert!(rows(&rebuilt, "snapshot rows") == want, "snapshot rows differ from the json build's");
++        assert!(rows(&flipped, "merge-seeded rows") == want, "seeding once changed the rows");
+     }
+ }
 diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
---- ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 20:25:30
+--- ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2026-12-08 19:45:00
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-09 00:59:32
 @@ -63,8 +63,140 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -1739,8 +2427,8 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_token
 +    }
  }
 diff -ru ../src0/gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
---- ../src0/gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-08 20:22:48
+--- ../src0/gigatoken-0.9.0/src/parquet_pages.rs	2026-12-08 19:45:00
++++ ./src/parquet_pages.rs	2026-12-08 19:29:31
 @@ -0,0 +1,500 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
@@ -2242,3 +2930,28 @@ diff -ru ../src0/gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +    unsafe { values.set_len(total) };
 +    Some((offsets, values))
 +}
+diff -ru ../src0/gigatoken-0.9.0/src/pretokenize/options.rs ./src/pretokenize/options.rs
+--- ../src0/gigatoken-0.9.0/src/pretokenize/options.rs	2026-12-08 19:29:32
++++ ./src/pretokenize/options.rs	2026-12-09 01:07:04
+@@ -66,6 +66,21 @@
+         }
+     }
+ 
++    /// Halo patch: the canonical name [`Self::from_name`] reads back, as a ranked snapshot stores the scheme.
++    pub fn name(&self) -> &'static str {
++        match self {
++            PretokenizerType::GPT2 => "gpt2",
++            PretokenizerType::GPT4 => "gpt4",
++            PretokenizerType::Qwen2 => "qwen2",
++            PretokenizerType::Qwen35 => "qwen35",
++            PretokenizerType::Olmo3 => "olmo3",
++            PretokenizerType::DeepSeekV3 => "deepseek_v3",
++            PretokenizerType::O200k => "o200k",
++            PretokenizerType::Nemotron => "nemotron",
++            PretokenizerType::Kimi => "kimi",
++        }
++    }
++
+     /// The scheme named by a lowercase identifier, as used by loaders whose
+     /// source format carries no split regex (e.g. tiktoken-rank repos, whose
+     /// regex lives in remote code) and the Python bindings. Accepts each
