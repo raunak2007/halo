@@ -9,6 +9,7 @@ import shutil
 import sys
 import threading
 import time
+import types
 import weakref
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from halo.model_loading import deferred_tokenizer as dt
 from halo.model_loading import early_text_encode, glibc_heap
 from halo.model_loading import patched_gigatoken as pg
 from halo.model_loading import tokenizer_backend as tb
-from tests.common.models import QWEN3_0_6B
+from tests.common.models import GEMMA4_26B_A4B, QWEN3_0_6B
 from tests.common.tokenizers import skip_uncached
 
 pytestmark = pytest.mark.skipif(tb.gigatoken is None, reason="the gigatoken extra is not installed")
@@ -779,3 +780,80 @@ def test_the_shipped_encoder_tables_are_the_shipped_rank_files(snapshot):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class _SentencePiece:
+    """A stand-in SentencePieceTokenizer class of a patched extension that has the Rust EOS pass."""
+
+    def _encode_offsets_with_eos(self, offsets, data, eos_id):
+        raise AssertionError("not called")
+
+
+def _extension(*, eos_pass: bool) -> types.SimpleNamespace:
+    """A stand-in extension whose tokenizer.json loads report the bytes they were given."""
+    sentencepiece = _SentencePiece if eos_pass else object
+    return types.SimpleNamespace(load_hf_json=lambda data: ("built", data), SentencePieceTokenizer=sentencepiece)
+
+
+def test_an_audit_with_no_rank_file_builds_from_the_tokenizer_json_only_where_the_extension_has_the_eos_pass(
+    snapshot, audited, monkeypatch
+):
+    assert audited.ranks is None
+    patched = _extension(eos_pass=True)
+    assert tb._audited_backend(str(snapshot), audited, patched) == (
+        "built",
+        (snapshot / "tokenizer.json").read_bytes(),
+    )
+    assert tb._audited_backend(str(snapshot), audited, _extension(eos_pass=False)) is None
+    assert tb._audited_backend(str(snapshot), audited, tb.gigatoken.gigatoken_rs) is None
+    monkeypatch.setattr(tb, "load_patched_gigatoken", lambda version: patched)
+    assert tb.audited_gigatoken_builds_on_a_thread(audited)
+    monkeypatch.setattr(tb, "load_patched_gigatoken", lambda version: _extension(eos_pass=False))
+    assert not tb.audited_gigatoken_builds_on_a_thread(audited)
+    assert tb.start_audited_gigatoken(str(snapshot), audited).done(), "built on a thread without a patched build"
+
+
+@needs_patched_extension
+def test_the_patched_extension_loads_a_tokenizer_json_with_the_gil_released(snapshot):
+    data = (snapshot / "tokenizer.json").read_bytes()
+    patched = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    assert tb._builds_json_backend(patched), "the patched build lacks the SentencePiece EOS pass"
+    assert _steps_inside(lambda: tb.gigatoken.gigatoken_rs.load_hf_json(data)) == 0
+    assert _steps_inside(lambda: patched.load_hf_json(data)) > 100
+
+
+@pytest.fixture(scope="module")
+def gemma_snapshot(tmp_path_factory) -> Path:
+    """A local copy of Gemma 4 26B-A4B's tokenizer files: a SentencePiece (byte-fallback BPE) model."""
+    root = tmp_path_factory.mktemp("gemma")
+    for name in ("tokenizer.json", "tokenizer_config.json", "config.json", "chat_template.jinja"):
+        cached = try_to_load_from_cache(GEMMA4_26B_A4B, name)
+        if isinstance(cached, str):
+            shutil.copy(cached, root / name)
+    if not (root / "tokenizer.json").exists():
+        skip_uncached(GEMMA4_26B_A4B, "tokenizer")
+    return root
+
+
+@needs_patched_extension
+def test_a_sentencepiece_audit_builds_on_a_thread_and_its_rust_eos_pass_bakes_the_loaded_tokenizers_rows(
+    gemma_snapshot, tmp_path, monkeypatch
+):
+    tokenizer = AutoTokenizer.from_pretrained(gemma_snapshot)
+    audit = tmp_path / "audited_tokenizers.json"
+    audit.write_text(
+        json.dumps(dt.record_audited_tokenizer(tokenizer, gemma_snapshot, tb._equivalence_probes(tokenizer)))
+    )
+    monkeypatch.setattr(dt, "AUDITED_TOKENIZERS_FILE", audit)
+    audited = dt.find_audited_tokenizer(gemma_snapshot)
+    assert audited is not None and audited.ranks is None
+    built = tb.start_audited_gigatoken(str(gemma_snapshot), audited)
+    native = built.result()
+    assert isinstance(native, pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION).SentencePieceTokenizer)
+    rng = np.random.default_rng(0)
+    words = np.array(["alpha", "beta", "  gamma", "δέλτα", "12345", "🚀", "<start_of_turn>", "\n\n", "fox."])
+    texts = [text for text in TEXTS if text] + [" ".join(rng.choice(words, size=n)) for n in (600_000, 3)]
+    eos_id = tokenizer.eos_token_id
+    rows = tb.audited_gigatoken_encoder(tokenizer, native).encode_strings_with_eos(pa.array(texts), eos_id, 4)
+    assert rows.num_chunks == 4
+    assert rows.to_pylist() == [ids + [eos_id] for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
