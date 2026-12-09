@@ -85,7 +85,19 @@ command in `competition/submission.yaml` scores any model that a vLLM server ser
 ## Limits
 
 - We tested only English grade-school arithmetic, in non-thinking mode, with a `\boxed{}` answer format.
-- We did not run thinking mode, other tasks or general benchmarks, so a regression there is possible.
+- MMLU drops, and the answer format changes with it. We ran all 14,042 MMLU test questions in non-thinking mode (greedy,
+  at most 512 new tokens) with a prompt that asks for a single letter. The base scores 50.43 and the tuned seeds 38.91,
+  36.90 and 34.49. Even when asked for a letter, the tuned models now work through the question step by step:
+  - Letter-first replies fall from 7,237 for the base to 2,228, 1,126 and 620. We count a reply as letter-first when
+    its first character after the empty think block is A, B, C or D and the next character is not a letter.
+  - Replies cut at the 512-token cap rise from 516 to 1,157, 1,292 and 1,418. Every cut tuned reply is graded wrong.
+  - On the questions both models answer letter-first (2,217, 1,116 and 613), the tuned seeds score within 1.3 points
+    of the base: 82.2 against 83.4 for seed 0. Those questions are easier than average, so this does not show the
+    knowledge is intact. It shows the drop is small where the format holds.
+  - A mitigation we have not tried: mix the base model's own short answers to non-math prompts into the training set,
+    so the step-by-step habit stays with math prompts.
+  - The run summaries and the script that counts these formats are in `competition/results/`.
+- We did not run thinking mode or other tasks.
 - The training ran one round, sampled from the base model.
 
 ## Platforms used

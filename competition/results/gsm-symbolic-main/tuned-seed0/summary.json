@@ -1,0 +1,45 @@
+{
+ "tag": "pe-rft-s0-gsm_symbolic_main",
+ "eval_args": [
+  "--env_type",
+  "exam_qa",
+  "--dataset",
+  "/ft/data/hf_gsm8k/eval/gsm_symbolic_main.jsonl",
+  "--split",
+  "train",
+  "--prompt_field",
+  "question",
+  "--answer_field",
+  "answer",
+  "--id_field",
+  "id",
+  "--num_examples",
+  "0",
+  "--num_samples",
+  "1",
+  "--max_workers",
+  "128",
+  "--max_turns",
+  "1",
+  "--temperature",
+  "0.0",
+  "--top_p",
+  "1.0",
+  "--max_tokens",
+  "1024",
+  "--env_kwargs",
+  "{\"system_prompt\": \"Solve the problem step by step and put your final numeric answer in \\\\boxed{}. /no_think\"}"
+ ],
+ "per_seed": {
+  "0": {
+   "n": 5000,
+   "graded": 5000,
+   "success@1": 0.7874,
+   "mean_reward": 0.7874,
+   "errors": 0
+  }
+ },
+ "mean": 0.7874,
+ "stdev": 0.0,
+ "client_seed": false
+}

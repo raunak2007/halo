@@ -53,8 +53,12 @@ the manifest scores any model a vLLM server serves as `ftmodel`.
 
 ## Limits
 
-- Only English grade-school arithmetic in non-thinking mode was tested. Thinking mode, other tasks and general
-  benchmarks were not.
+- Only English grade-school arithmetic in non-thinking mode was tested. Thinking mode and other tasks were not.
+- MMLU drops from 50.43 to 38.91, 36.90 and 34.49 (all 14,042 test questions, asked for a single letter, at most 512
+  new tokens). The tuned models reason step by step instead of answering with the letter: letter-first replies fall
+  from 7,237 to 2,228, 1,126 and 620, and replies cut at the token cap rise from 516 to 1,157, 1,292 and 1,418. On the
+  questions both answer letter-first, the tuned seeds are within 1.3 points of the base. Mixing the base model's own
+  short answers to non-math prompts into the training set might keep the habit with math; we have not tried it.
 - The GSM8K test gain is small: the paired test clears p < 0.05 for one seed of three.
 - There was one RFT round, sampled from the base model.
 
