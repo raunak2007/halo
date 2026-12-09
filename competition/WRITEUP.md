@@ -3,7 +3,7 @@
 Team lead: @raunak2007
 Track: ft-mistral (mistralai/Ministral-3-8B-Instruct-2512-BF16)
 Code: https://github.com/raunak2007/halo/tree/ft-mistral
-Model: https://huggingface.co/raunak2007/ministral3-8b-spider-sql
+Model (LoRA adapter): https://huggingface.co/raunak2007/ministral3-8b-spider-sql
 Training data: https://huggingface.co/datasets/raunak2007/ministral3-8b-spider-sql-data
 
 ## What we did and why
@@ -27,8 +27,8 @@ and measured it only on databases that never appear in training. It now gets 76.
    boilerplate, and leaves 6,929.
 3. **Train.** Halo SFT with LoRA, rank 64 and alpha 128 on every attention and MLP projection of the language model,
    loss on the assistant turn only. lr 1e-4 cosine with 20 warmup steps, 2 epochs, 16 rows a step: 850 steps, 39
-   minutes on one H100. The adapter is then merged into the base, and that merged model is what we evaluate and
-   publish. We fixed these settings before any eval and never tuned them.
+   minutes on one H100. The adapter is then merged into the base, and the merged model is what we evaluate.
+   We publish the adapter (the merged weights are 17 GB); the merge command is below. We fixed these settings before any eval and never tuned them.
 4. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 512 new tokens) collects each model's
    reply to the 1,034 dev questions. `ft/spider_sql/score.py` then takes the SQL from each reply the same way for
    both models (the first fenced block, else from the first `SELECT` or `WITH`, cut at the first `;`). It runs the
@@ -62,7 +62,16 @@ modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-ministral3-8b-spider-
 
 Without Modal, the training step is
 `python scripts/training/sft.py ft/spider_sql/sft-ministral3-8b-spider-lora.yaml --report_to=none` in the Halo image,
-and `scripts/after_training/merge_peft_adapters.py` merges the adapter. The eval command in
+and `scripts/after_training/merge_peft_adapters.py` merges the adapter. To rebuild the evaluated model from the
+published adapter:
+
+```bash
+python -c "from huggingface_hub import snapshot_download; snapshot_download('raunak2007/ministral3-8b-spider-sql', local_dir='/tmp/ms-adapter')"
+python scripts/after_training/merge_peft_adapters.py --adapter_dir /tmp/ms-adapter --output_dir /tmp/ms-merged --base_revision fb3313d27dd71163eb24636a1845883489b542f2
+vllm serve /tmp/ms-merged --served-model-name ftmodel --max-model-len 8192 --seed 0
+```
+
+The adapter also loads with PEFT on the base at revision `fb3313d2`, but our numbers come from the merged weights. The eval command in
 `competition/submission.yaml` prepares Spider dev, scores any model a vLLM server serves as `ftmodel`, and prints the
 execution accuracy on its last line.
 

@@ -34,7 +34,9 @@ of 3 training seeds: 76.50, <seed1> and <seed2> (seeds 0, 1 and 2).
 - Both models give a query for every question, so the gain is not answer format.
 
 Conditions: one H100, vLLM from `halo:vllm-0.32.0`, temperature 0, at most 512 new tokens, a fixed "reply with the
-query only" system prompt. Training seed 0 is the published model.
+query only" system prompt. Training seed 0 is the published model: the checkpoint repo holds its LoRA adapter, and the
+eval served the adapter merged into the base (`scripts/after_training/merge_peft_adapters.py`, command in the manifest's
+notes).
 
 ## How to reproduce
 
