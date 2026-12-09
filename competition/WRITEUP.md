@@ -3,7 +3,7 @@
 Team lead: @raunak2007
 Track: ft-nemotron (nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16)
 Code: https://github.com/raunak2007/halo/tree/ft-nemotron
-Model: https://huggingface.co/raunak2007/nemotron3.5-lightning-spider-sql
+Model (LoRA adapter): https://huggingface.co/raunak2007/nemotron3.5-lightning-spider-sql
 Training data: https://huggingface.co/datasets/raunak2007/nemotron3.5-lightning-spider-sql-data
 
 ## What we did and why
@@ -37,6 +37,8 @@ Spider train, still with thinking off, and measured it only on databases that ne
    - Expert parallelism 8 on one 8× H100 node, which is the layout Halo's Lightning recipe was measured at. Rows are
      packed to 8,192 tokens, with lr 1e-4 cosine for 2 epochs: about 3.5 minutes of training per run.
    - The merge runs on a CPU container, so the GPUs aren't paid for while it writes the merged model.
+   - We evaluated the merged weights. We publish the adapter, about 115 MB, because the merged model is 59 GiB. Halo's
+     `merge_peft_adapters.py` on the base at revision `a9904d24` turns it back into the model we scored.
    - We fixed these settings before any eval and never tuned them.
 5. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 512 new tokens) collects each model's
    reply to the 1,034 dev questions from a vLLM server on one H200.
@@ -62,8 +64,19 @@ Spider train, still with thinking off, and measured it only on databases that ne
   | 1 | +5.03 | [+2.51, +7.54] | 117 / 65 |
   | 2 | +5.22 | [+2.71, +7.74] | 117 / 63 |
 
-- Part of the gain is format. The base gave no query for 41 questions; no tuned model skips
-  one. <format split>
+- About half of the gain is format. The base gave no query for 41 questions, and no tuned model skips one. Of those
+  41, the tuned models get 28, 27 and 29 right: 2.71, 2.61 and 2.80 pt of the total.
+- The other half is better SQL on questions the base already attempted. On the 993 questions where the base wrote SQL,
+  the base is right on 70.19%. The tuned models score:
+
+  | Seed | On the 993 | Δ | 95% CI |
+  |---|---|---|---|
+  | 0 | 73.01 | +2.82 | [+0.40, +5.34] |
+  | 1 | 72.71 | +2.52 | [+0.10, +5.04] |
+  | 2 | 72.71 | +2.52 | [+0.10, +5.04] |
+
+  This half clears zero on every seed, but only just. A paired bootstrap over questions with 4,000 resamples gives
+  these intervals.
 - Each run broke about 65 questions the base got right. The gain is a net figure, not a strict improvement.
 
 ## How to reproduce
@@ -81,14 +94,18 @@ modal run ft/modal_eval.py::merge --config ft/spider_sql/sft-nemotron3.5-lightni
 Without Modal, the training step is `torchrun --nproc_per_node=8 scripts/training/sft.py
 ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml --report_to=none` in the Halo image, and
 `scripts/after_training/merge_peft_adapters.py` merges the adapter. The eval command in `competition/submission.yaml`
-prepares Spider dev and scores any model a vLLM server serves as `ftmodel`. Start that server with `--mamba-ssm-cache-dtype float32
+prepares Spider dev and scores any model a vLLM server serves as `ftmodel`. For ours, first merge the published
+adapter: `hf download raunak2007/nemotron3.5-lightning-spider-sql --local-dir /tmp/nemo_adapter`, then
+`python scripts/after_training/merge_peft_adapters.py --adapter_dir /tmp/nemo_adapter --output_dir /tmp/nemo_merged
+--base_revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9`. It needs no GPU, only about 128 GB of host RAM. Start
+the server on the merged model with `--mamba-ssm-cache-dtype float32
 --default-chat-template-kwargs '{"enable_thinking": false}'`, and the command prints the execution accuracy on its
 last line.
 
 ## Third-party materials
 
 - Model: [nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16),
-  revision `a9904d24bcc1d289a1950fa9d2b978c47cf903b9`, under the OpenMDW License 1.1. Our model repo keeps a copy of
+  revision `a9904d24bcc1d289a1950fa9d2b978c47cf903b9`, under the OpenMDW License 1.1. Our adapter repo keeps a copy of
   that licence and NVIDIA's notices, as it requires.
 - Data: [Spider 1.0](https://yale-lily.github.io/spider) (Yu et al., 2018, *Spider: A Large-Scale Human-Labeled
   Dataset for Complex and Cross-Domain Semantic Parsing and Text-to-SQL Task*), CC BY-SA 4.0. We use the official
@@ -117,4 +134,5 @@ last line.
   - Three LoRA SFT runs (`halo:hopper`), each on one 8× H100 node: about 3.5 minutes of training plus start-up, load
     and save.
   - Three adapter merges on a 16-core CPU container.
-  - Total: <GPU-hours> GPU-hours, <$> of credits.
+  - Total: about 3 GPU-hours (8× H100 training, three runs of about 4 minutes plus load and save; H200 evals) and about
+    $15 of Modal credits.

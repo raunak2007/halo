@@ -21,7 +21,8 @@ token, with Halo LoRA SFT. The task is writing SQLite queries for questions abou
 3. `ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml` trains a rank-32 LoRA on the 6 attention layers and the
    23 Mamba layers. The routed experts and the router stay frozen. It runs at ep8 on one 8× H100 node, for 2 epochs,
    in about 3.5 minutes of training. `ft/modal_eval.py::merge` then merges the adapter into the base on a CPU
-   container.
+   container. The merged weights are what we evaluated. We publish the adapter (about 115 MB), and the same merge
+   rebuilds the merged weights from it.
 4. Thinking off: the hub template renders each training reply as `<think></think>` plus the query, and the server
    runs with `enable_thinking: false`, whose prompt ends in the same `<think></think>`.
 5. `ft/spider_sql/score.py` scores by execution: it runs each reply's SQL read-only on the question's database and
@@ -40,8 +41,11 @@ the mean of 3 training seeds: 72.82, 72.44 and 72.63 (seeds 0, 1 and 2; sd 0.19)
 | 1 | 72.44 | +5.03 | [+2.51, +7.54] | 117 / 65 |
 | 2 | 72.63 | +5.22 | [+2.71, +7.74] | 117 / 63 |
 
-- Part of the gain is answer format. The base gave no query for 41 questions, answering "USA" and the like; every
-  tuned model gives a query for all 1,034. <format split>
+- About half of the gain is answer format. The base gave no query for 41 questions, answering "USA" and the like.
+  Every tuned model gives a query for all 1,034, and gets 28, 27 and 29 of those 41 right: 2.71, 2.61 and 2.80 pt.
+- The other half is better SQL. On the 993 questions where the base wrote SQL (70.19% correct), the tuned models score
+  73.01, 72.71 and 72.71: +2.82 pt (95% CI [+0.40, +5.34]), +2.52 [+0.10, +5.04] and +2.52 [+0.10, +5.04]. That
+  half clears zero on every seed, but only just.
 
 Conditions: vLLM from `halo:vllm-0.32.0` on one H200, temperature 0, at most 512 new tokens, a fixed "reply with the
 query only" system prompt, thinking off for both models. Training seed 0 is the published model.
@@ -50,7 +54,7 @@ query only" system prompt, thinking off for both models. Training seed 0 is the 
 
 ```bash
 torchrun --nproc_per_node=8 scripts/training/sft.py ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml --output_dir=/ft/runs/nemo-spider-s0/train --report_to=none
-python scripts/after_training/merge_peft_adapters.py --adapter_dir <the run's last checkpoint> --output_dir <merged> --base_revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9
+python scripts/after_training/merge_peft_adapters.py --adapter_dir <the run's last checkpoint, or the published adapter> --output_dir <merged> --base_revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9
 ```
 
 This needs one 8-GPU H100 node and the prepared data at `/ft/data/spider_sql/sft.jsonl` (`python -m
