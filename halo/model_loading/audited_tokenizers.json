@@ -13,6 +13,8 @@
     "merge_pairs": null,
     "merge_pairs_sha256": null,
     "pad_token": "<pad>",
+    "prebuilt_encoder": "3e4830c5c22d9cc22b9b379e06fea49040e9df4598f2df8ce00b3a2ea757d27e.spm",
+    "prebuilt_encoder_sha256": "56d49e0a67e557b26f2800199f729ae9fff38de19426359132df07448812695f",
     "probe_ids_sha256": "14e1f00d721f91c5a6c6da23b5aa5866bc48e26e03f78685507520c8414ec17c",
     "probes": [
       "The quick brown fox jumps over the lazy dog. 12345",
