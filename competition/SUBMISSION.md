@@ -27,10 +27,10 @@ The claim is generalization to new databases: all 1,034 dev questions are on 20 
 ## Result
 
 Spider dev (1,034 questions), greedy, execution accuracy: **63.64% → <mean>%** (+<delta> pt). The value is the mean
-of 3 training seeds: 76.50, <seed1> and <seed2> (seeds 0, 1 and 2).
+of 3 training seeds: 76.50, 78.05 and <seed2> (seeds 0, 1 and 2).
 - Paired per question, seed 0 against the base: +12.86 pt, 95% bootstrap CI [+9.86, +15.86]. The tuned model alone
   gets 202 questions right, the base alone 69.
-- Seeds 1 and 2: <seed1 paired>, <seed2 paired>.
+- Seed 1: +14.41 pt, CI [+11.41, +17.41], tuned-only/base-only 213/64. Seed 2: <seed2 paired>.
 - Both models give a query for every question, so the gain is not answer format.
 
 Conditions: one H100, vLLM from `halo:vllm-0.32.0`, temperature 0, at most 512 new tokens, a fixed "reply with the

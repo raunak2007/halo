@@ -1,4 +1,4 @@
-# Ministral 3 8B learns SQL for databases it has never seen: 63.6% → 76.5% on Spider dev
+# Ministral 3 8B learns SQL for databases it has never seen: 63.6% → <mean>% on Spider dev
 
 Team lead: @raunak2007
 Track: ft-mistral (mistralai/Ministral-3-8B-Instruct-2512-BF16)
@@ -11,7 +11,7 @@ Training data: https://huggingface.co/datasets/raunak2007/ministral3-8b-spider-s
 People ask questions of databases all day, and an 8B model that can turn a question into a correct SQL query is small
 enough to run next to the data. Out of the box, Ministral 3 8B writes a query for every question we give it, but only
 63.6% of those queries return the right rows. We trained it with Halo on Spider, the standard text-to-SQL benchmark,
-and measured it only on databases that never appear in training. It now gets 76.5% right.
+and measured it only on databases that never appear in training. It now gets <mean>% right (mean of 3 training seeds).
 
 ## Method
 
@@ -23,8 +23,9 @@ and measured it only on databases that never appear in training. It now gets 76.
    - assistant: the gold query.
 2. **No overlap with the eval.** Spider dev's 20 databases are not in train. We also drop a train row if its database
    has an eval database's tables and columns (none did), and if its question plus SQL shares a word 13-gram with a
-   dev item or is a MinHash near-duplicate of one (Jaccard ≥ 0.7). That drops 71 rows, mostly shared JOIN
-   boilerplate, and leaves 6,929.
+   dev item or is a MinHash near-duplicate of one (Jaccard ≥ 0.7). That drops 71 rows and leaves 6,929.
+   No dropped question shares a 13-gram with a dev question: the overlap is SQL structure (in 62 of the 71 the shared
+   span lies inside the two queries), and 63 of the 71 dropped queries are JOINs.
 3. **Train.** Halo SFT with LoRA, rank 64 and alpha 128 on every attention and MLP projection of the language model,
    loss on the assistant turn only. lr 1e-4 cosine with 20 warmup steps, 2 epochs, 16 rows a step: 850 steps, 39
    minutes on one H100. The adapter is then merged into the base, and the merged model is what we evaluate.
@@ -39,12 +40,12 @@ and measured it only on databases that never appear in training. It now gets 76.
 
 | Eval set | Questions | Base | Tuned (seeds 0 / 1 / 2) | Mean | Δ |
 |---|---|---|---|---|---|
-| Spider dev, unseen databases | 1,034 | 63.64 | 76.50 / <seed1> / <seed2> | **<mean>** | **+<delta>** |
+| Spider dev, unseen databases | 1,034 | 63.64 | 76.50 / 78.05 / <seed2> | **<mean>** | **+<delta>** |
 
 - Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
   differ only in the seed.
 - Paired per question, seed 0 against the base: the tuned model alone gets 202 questions right and the base alone 69.
-  The gain is +12.86 pt with a 95% bootstrap CI of [+9.86, +15.86]. Seeds 1 and 2: <seed1 paired>; <seed2 paired>.
+  The gain is +12.86 pt with a 95% bootstrap CI of [+9.86, +15.86]. Seed 1: +14.41 pt, CI [+11.41, +17.41], tuned-only/base-only 213/64. Seed 2: <seed2 paired>.
 - The gain is not answer format. Both models give a query for all 1,034 questions; the base's queries are
   just wrong more often.
 - Held-out loss on a 2% split (139 rows) fell from 0.295 after epoch 1 to 0.258 after epoch 2 (seed 1: 0.291 to
