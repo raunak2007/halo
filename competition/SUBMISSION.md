@@ -51,7 +51,7 @@ counts the questions that only the tuned model or only the base got right.
   tuned models score 73.01, 72.71 and 72.71. Their gains are +2.82 pt (95% CI [+0.40, +5.34]), +2.52 [+0.10, +5.04]
   and +2.52 [+0.10, +5.04]. This half clears zero on every seed, but only just.
 
-Both models were served by vLLM from `halo:vllm-0.32.0-1.3.0` on one H200, at temperature 0, with at most 512 new
+Both models were served by vLLM from `halo:vllm-0.32.0` (the moving tag as Modal cached it; reproduce with `halo:vllm-0.32.0-1.3.0`) on one H200, at temperature 0, with at most 512 new
 tokens, a fixed "reply with the query only" system prompt and thinking off. Training seed 0 is the published model.
 
 ## How to reproduce
