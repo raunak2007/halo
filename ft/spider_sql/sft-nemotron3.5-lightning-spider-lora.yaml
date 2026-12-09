@@ -1,6 +1,6 @@
 # ft-nemotron: Nemotron 3.5 Lightning (nemotron_h, 31.6B, ~3B active) LoRA on Spider train (text-to-SQL), thinking off,
 # one 8-GPU node at ep8: the shipped examples/sft/nemotron_h/nemotron-3.5-lightning-ep8-lora.yaml with the Spider rows,
-# adapters on attention and Mamba only. Leaving the experts out keeps the save a ~115 MB adapter that
+# adapters on attention and Mamba only. Leaving the experts out keeps the save a ~37 MB adapter that
 # merge_peft_adapters.py folds (it refuses expert LoRA), where expert LoRA would fold a 59 GiB model at every save.
 # Thinking off: the hub template renders an assistant turn with no reasoning as <think></think> plus its text, which
 # trains as part of the completion; the server runs with enable_thinking false, whose generation prompt ends in the

@@ -32,12 +32,12 @@ Spider train, still with thinking off, and measured it only on databases that ne
    `<think></think>`. We rendered both from the hub template at revision `a9904d24` to check they match.
 4. **Train.** Halo SFT with LoRA, rank 32 and alpha 64, on the 6 attention layers (q, k, v, o) and the 23 Mamba
    layers (in and out projections), with loss on the reply only.
-   - The 128 routed experts, the shared expert and the router stay frozen, so the adapter is about 115 MB and Halo's
+   - The 128 routed experts, the shared expert and the router stay frozen, so the adapter is about 37 MB and Halo's
      `merge_peft_adapters.py` can merge it. It refuses expert adapters.
    - Expert parallelism 8 on one 8× H100 node, which is the layout Halo's Lightning recipe was measured at. Rows are
      packed to 8,192 tokens, with lr 1e-4 cosine for 2 epochs: about 3.5 minutes of training per run.
    - The merge runs on a CPU container, so the GPUs aren't paid for while it writes the merged model.
-   - We evaluated the merged weights. We publish the adapter, about 115 MB, because the merged model is 59 GiB. Halo's
+   - We evaluated the merged weights. We publish the adapter, about 37 MB, because the merged model is 59 GiB. Halo's
      `merge_peft_adapters.py` on the base at revision `a9904d24` turns it back into the model we scored.
    - We fixed these settings before any eval and never tuned them.
 5. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 512 new tokens) collects each model's

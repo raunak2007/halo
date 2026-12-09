@@ -21,7 +21,7 @@ token, with Halo LoRA SFT. The task is writing SQLite queries for questions abou
 3. `ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml` trains a rank-32 LoRA on the 6 attention layers and the
    23 Mamba layers. The routed experts and the router stay frozen. It runs at ep8 on one 8× H100 node, for 2 epochs,
    in about 3.5 minutes of training. `ft/modal_eval.py::merge` then merges the adapter into the base on a CPU
-   container. The merged weights are what we evaluated. We publish the adapter (about 115 MB), and the same merge
+   container. The merged weights are what we evaluated. We publish the adapter (about 37 MB), and the same merge
    rebuilds the merged weights from it.
 4. Thinking off: the hub template renders each training reply as `<think></think>` plus the query, and the server
    runs with `enable_thinking: false`, whose prompt ends in the same `<think></think>`.
