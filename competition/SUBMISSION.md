@@ -24,9 +24,9 @@ A packed raw-text bake used to run a per-row map: one `__call__` per document, t
 <!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
 count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
 
-Measured with the reference kit (`compare.py run gemma4-26b-a4b-tokenization-cpu16 --base db5cca3f --repeats 3`, the kit at Halo's competition tip of Dec 2, whose clock takes in the tokenizer and sample loads) on Modal, in the public Halo image hopper-1.3.0, CPU only: 16 map workers pinned to CPUs 0-15, the row's FineWeb-Edu sample with the Gemma 4 tokenizer, one discarded warm-up launch per side, 3 interleaved launches per side, head `7fd0aa38` from a clean checkout. No seed: the bake is deterministic.
+Measured with the reference kit (`compare.py run gemma4-26b-a4b-tokenization-cpu16 --base db5cca3f --repeats 3`, the kit at Halo's competition tip of Dec 2, whose clock takes in the tokenizer and sample loads) on Modal, in the public Halo image hopper-1.3.0, CPU only: 16 map workers pinned to CPUs 0-15, the row's FineWeb-Edu sample with the Gemma 4 tokenizer, one discarded warm-up launch per side, 3 interleaved launches per side, head `88decd31` from a clean checkout. No seed: the bake is deterministic.
 
-- Whole sample: 2,740,347.2 → 116,141,945.2 text-tokens/s (median of 3 per side), 42.382x (+4138.2%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit), cold_launches, whole_launch. The head's median saves 36.9 s in the clock.
+- Whole sample: 3,006,857.4 → 205,889,802.0 text-tokens/s (median of 3 per side), 68.473x (+6747.3%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit), cold_launches, whole_launch. The head's median saves 33.9 s in the clock.
 
 `result.json` and each launch's log and recording are in `competition/results/gemma4-26b-a4b-tokenization-cpu16/`. This branch carries the code of our opt-hf submission (branch `work`, 160.147x on `qwen3-4b-tokenization-cpu16`), with Gemma 4's audited tokenizer, which has no rank file, in place of Qwen3's; the earlier runs listed there were measured on the Qwen3 row, not on this one. Base throughput varies about 15% between Modal containers, so compare speedups within a run.
 
