@@ -47,8 +47,8 @@ and measured it only on databases that never appear in training. It now gets 76.
   The gain is +12.86 pt with a 95% bootstrap CI of [+9.86, +15.86]. Seeds 1 and 2: <seed1 paired>; <seed2 paired>.
 - The gain is not answer format. Both models give a query for all 1,034 questions; the base's queries are
   just wrong more often.
-- Held-out loss on a 2% split was 0.258 after epoch 1 and 0.295 after epoch 2. We publish the epoch-2 model as
-  planned, and did not measure execution accuracy after epoch 1.
+- Held-out loss on a 2% split (139 rows) fell from 0.295 after epoch 1 to 0.258 after epoch 2 (seed 1: 0.291 to
+  0.257). We publish the epoch-2 model as planned, and did not measure execution accuracy after epoch 1.
 
 ## How to reproduce
 
@@ -69,6 +69,8 @@ published adapter:
 python -c "from huggingface_hub import snapshot_download; snapshot_download('raunak2007/ministral3-8b-spider-sql', local_dir='/tmp/ms-adapter')"
 python scripts/after_training/merge_peft_adapters.py --adapter_dir /tmp/ms-adapter --output_dir /tmp/ms-merged --base_revision fb3313d27dd71163eb24636a1845883489b542f2
 vllm serve /tmp/ms-merged --served-model-name ftmodel --max-model-len 8192 --seed 0
+# the base, for comparison:
+# vllm serve mistralai/Ministral-3-8B-Instruct-2512-BF16 --revision fb3313d27dd71163eb24636a1845883489b542f2 --served-model-name ftmodel --max-model-len 8192 --seed 0
 ```
 
 The adapter also loads with PEFT on the base at revision `fb3313d2`, but our numbers come from the merged weights. The eval command in
