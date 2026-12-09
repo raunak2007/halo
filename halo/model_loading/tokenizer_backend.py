@@ -379,7 +379,8 @@ def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: Modul
     encoder, else from the snapshot's tokenizer.json where :func:`_builds_json_backend` holds for ``extension``."""
     if audited.ranks is None or audited.ranks_scheme is None:
         if (prebuilt := _audited_prebuilt_encoder(audited, extension)) is not None:
-            return extension.BPETokenizer.from_bpe_snapshot(str(prebuilt))
+            path, reader = prebuilt
+            return reader(str(path))
         return _json_backend(model_dir, extension)
     config = str(Path(model_dir) / "tokenizer_config.json")
     pairs = _audited_merge_pairs(audited, extension)
@@ -432,15 +433,34 @@ def _audited_encoder_tables(audited: AuditedTokenizer, extension: ModuleType) ->
     return tables
 
 
-def _audited_prebuilt_encoder(audited: AuditedTokenizer, extension: ModuleType) -> Path | None:
-    """The audit's prebuilt encoder file, if it records one, ``extension`` reads it and it is the file recorded."""
-    reader = getattr(extension, "BPETokenizer", None)
-    if audited.prebuilt_encoder is None or not hasattr(reader, "from_bpe_snapshot"):
+# Each prebuilt encoder file's magic, with the extension class and constructor that read that kind.
+_PREBUILT_READERS = {
+    b"HALOBPE1": ("BPETokenizer", "from_bpe_snapshot"),
+    b"HALOSPM1": ("SentencePieceTokenizer", "from_sentencepiece_snapshot"),
+}
+
+
+def _prebuilt_reader(extension: ModuleType, magic: bytes) -> Any | None:
+    """``extension``'s constructor for a prebuilt encoder file starting with ``magic``; None where it reads none."""
+    if (kind := _PREBUILT_READERS.get(magic)) is None:
+        return None
+    return getattr(getattr(extension, kind[0], None), kind[1], None)
+
+
+def _audited_prebuilt_encoder(audited: AuditedTokenizer, extension: ModuleType) -> tuple[Path, Any] | None:
+    """The audit's prebuilt encoder file with ``extension``'s reader of its kind (a byte-level BPE or a SentencePiece
+    model), if the audit records one, ``extension`` reads that kind and it is the file recorded."""
+    if audited.prebuilt_encoder is None:
         return None
     prebuilt = TOKENIZER_RANKS_DIR / audited.prebuilt_encoder
-    if not prebuilt.is_file() or hashlib.sha256(prebuilt.read_bytes()).hexdigest() != audited.prebuilt_encoder_sha256:
+    if not prebuilt.is_file():
         return None
-    return prebuilt
+    data = prebuilt.read_bytes()
+    if (reader := _prebuilt_reader(extension, data[:8])) is None:
+        return None
+    if hashlib.sha256(data).hexdigest() != audited.prebuilt_encoder_sha256:
+        return None
+    return prebuilt, reader
 
 
 def build_audited_gigatoken(

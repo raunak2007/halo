@@ -968,32 +968,92 @@ def test_a_damaged_prebuilt_encoder_is_refused(prebuilt):
         extension.BPETokenizer.from_bpe_snapshot(str(path))
 
 
+_PATCHED = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+needs_prebuilt_sentencepiece = pytest.mark.skipif(
+    not hasattr(getattr(_PATCHED, "SentencePieceTokenizer", None), "from_sentencepiece_snapshot"),
+    reason="the patched gigatoken extension here does not read a prebuilt SentencePiece model",
+)
+
+
+def _record_prebuilt_sentencepiece(
+    model_dir: Path, audited: dt.AuditedTokenizer, ranks_dir: Path
+) -> dt.AuditedTokenizer:
+    """``audited`` with the prebuilt SentencePiece model the patched extension writes from ``model_dir``'s
+    tokenizer.json."""
+    prebuilt = _PATCHED._sentencepiece_snapshot((model_dir / "tokenizer.json").read_bytes())
+    (ranks_dir / "snapshot.spm").write_bytes(prebuilt)
+    entries = json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text())
+    entries[audited.snapshot] |= {
+        "prebuilt_encoder": "snapshot.spm",
+        "prebuilt_encoder_sha256": hashlib.sha256(prebuilt).hexdigest(),
+    }
+    dt.AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries))
+    return dt.find_audited_tokenizer(model_dir)
+
+
 @needs_patched_extension
-@needs_prebuilt_encoder
-def test_inklings_prebuilt_encoder_builds_on_a_thread_and_bakes_the_loaded_tokenizers_rows(
-    inkling2_snapshot, tmp_path, monkeypatch
+@needs_prebuilt_sentencepiece
+def test_gemmas_prebuilt_model_builds_on_a_thread_and_bakes_the_loaded_tokenizers_rows(
+    gemma_snapshot, tmp_path, monkeypatch
 ):
-    tokenizer = AutoTokenizer.from_pretrained(inkling2_snapshot)
+    tokenizer = AutoTokenizer.from_pretrained(gemma_snapshot)
     audit = tmp_path / "audited_tokenizers.json"
     audit.write_text(
-        json.dumps(dt.record_audited_tokenizer(tokenizer, inkling2_snapshot, tb._equivalence_probes(tokenizer)))
+        json.dumps(dt.record_audited_tokenizer(tokenizer, gemma_snapshot, tb._equivalence_probes(tokenizer)))
     )
     monkeypatch.setattr(dt, "AUDITED_TOKENIZERS_FILE", audit)
     monkeypatch.setattr(tb, "TOKENIZER_RANKS_DIR", tmp_path)
-    audited = _record_prebuilt(inkling2_snapshot, dt.find_audited_tokenizer(inkling2_snapshot), tmp_path)
-    assert audited.ranks is None and audited.prebuilt_encoder is not None
+    audited = _record_prebuilt_sentencepiece(gemma_snapshot, dt.find_audited_tokenizer(gemma_snapshot), tmp_path)
+    assert audited.ranks is None and audited.prebuilt_encoder == "snapshot.spm"
+    from_json = _PATCHED.load_hf_json((gemma_snapshot / "tokenizer.json").read_bytes())
+    path = str(tmp_path / "snapshot.spm")
+    read = _PATCHED.SentencePieceTokenizer.from_sentencepiece_snapshot(path)
+    assert read._state_digest() == from_json._state_digest()
+    assert _steps_inside(lambda: _PATCHED.SentencePieceTokenizer.from_sentencepiece_snapshot(path)) > 0
     assert tb.audited_gigatoken_builds_on_a_thread(audited)
     monkeypatch.setattr(tb, "_json_backend", _no_json_build)
-    native = tb.start_audited_gigatoken(str(inkling2_snapshot), audited).result()
-    assert isinstance(native, pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION).BPETokenizer)
+    native = tb.start_audited_gigatoken(str(gemma_snapshot), audited).result()
+    assert isinstance(native, _PATCHED.SentencePieceTokenizer)
     rng = np.random.default_rng(0)
-    # Words the vocabulary holds whole but its merges do not build, so they encode right only through ignore_merges.
-    words = np.array(["Klebsiella", "chffff", "VBORw", "AAAANSUh", " gibbs", "δέλτα", "🚀", "", "fox."])
-    texts = [text for text in TEXTS if text] + ["\n".join(rng.choice(words, size=n)) for n in (600_000, 3)]
-    texts.append(f"before {tokenizer.eos_token} after")
+    words = np.array(["alpha", "beta", "  gamma", "δέλτα", "12345", "🚀", "<start_of_turn>", "\n\n", "fox.", "a>  </b"])
+    texts = [text for text in TEXTS if text] + [" ".join(rng.choice(words, size=n)) for n in (600_000, 3)]
     eos_id = tokenizer.eos_token_id
     rows = tb.audited_gigatoken_encoder(tokenizer, native).encode_strings_with_eos(pa.array(texts), eos_id, 4)
     assert rows.to_pylist() == [ids + [eos_id] for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
+
+
+class _PrebuiltSentencePieceReader(_SentencePiece):
+    """A stand-in SentencePieceTokenizer class of a patched extension that reads a prebuilt SentencePiece model."""
+
+    @staticmethod
+    def from_sentencepiece_snapshot(path):
+        return ("prebuilt sentencepiece", Path(path).read_bytes())
+
+
+def test_a_prebuilt_encoder_is_read_by_the_reader_of_its_kind(snapshot, audited, tmp_path, monkeypatch):
+    monkeypatch.setattr(tb, "TOKENIZER_RANKS_DIR", tmp_path)
+    reading = types.SimpleNamespace(
+        load_hf_json=lambda data: ("built", data),
+        BPETokenizer=_PrebuiltReader,
+        SentencePieceTokenizer=_PrebuiltSentencePieceReader,
+    )
+    from_json = ("built", (snapshot / "tokenizer.json").read_bytes())
+    for content, read in (
+        (b"HALOBPE1 bpe", ("prebuilt", b"HALOBPE1 bpe")),
+        (b"HALOSPM1 spm", ("prebuilt sentencepiece", b"HALOSPM1 spm")),
+        (b"HALOXXX1 unknown", from_json),
+    ):
+        (tmp_path / "snapshot.prebuilt").write_bytes(content)
+        recorded = dataclasses.replace(
+            audited, prebuilt_encoder="snapshot.prebuilt", prebuilt_encoder_sha256=hashlib.sha256(content).hexdigest()
+        )
+        assert tb._audited_backend(str(snapshot), recorded, reading) == read, content
+    # An extension that reads byte-level files only leaves a SentencePiece file to the tokenizer.json.
+    (tmp_path / "snapshot.prebuilt").write_bytes(b"HALOSPM1 spm")
+    digest = hashlib.sha256(b"HALOSPM1 spm").hexdigest()
+    recorded = dataclasses.replace(audited, prebuilt_encoder="snapshot.prebuilt", prebuilt_encoder_sha256=digest)
+    bpe_only = types.SimpleNamespace(**vars(_extension(eos_pass=True)), BPETokenizer=_PrebuiltReader)
+    assert tb._audited_backend(str(snapshot), recorded, bpe_only) == from_json
 
 
 def _audit_script() -> types.ModuleType:
@@ -1014,3 +1074,12 @@ def test_the_audit_writes_the_prebuilt_encoder_of_the_tokenizer_json_build(snaps
     from_json = extension.load_hf_json((snapshot / "tokenizer.json").read_bytes())
     assert prebuilt[:8] == b"HALOBPE1" and prebuilt == from_json._bpe_snapshot()
     assert rebuilt._seed_state_digest() == from_json._seed_state_digest()
+
+
+@needs_patched_extension
+@needs_prebuilt_sentencepiece
+def test_the_audit_writes_the_prebuilt_model_of_a_sentencepiece_tokenizer_json(gemma_snapshot):
+    prebuilt, rebuilt = _audit_script()._prebuilt_encoder(str(gemma_snapshot))
+    data = (gemma_snapshot / "tokenizer.json").read_bytes()
+    assert prebuilt[:8] == b"HALOSPM1" and prebuilt == _PATCHED._sentencepiece_snapshot(data)
+    assert rebuilt._state_digest() == _PATCHED.load_hf_json(data)._state_digest()

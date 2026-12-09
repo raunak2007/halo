@@ -54,9 +54,10 @@ class AuditedTokenizer:
     encoder_tables: str | None = None
     encoder_tables_sha256: str | None = None
     # With no rank file, the encoder Halo's gigatoken extension builds from the tokenizer.json, written out whole
-    # (ids, every merge into each token, the short-cache seed, the added tokens), under TOKENIZER_RANKS_DIR: that
-    # extension builds the same encoder from it without parsing the JSON; None, or an extension without it, builds
-    # from the tokenizer.json.
+    # under TOKENIZER_RANKS_DIR: for a byte-level BPE its ids, every merge into each token, the short-cache seed and
+    # the added tokens; for a SentencePiece model its pieces, merges and byte fallback with the file's normalizer,
+    # pre-tokenizer and added tokens. That extension builds the same encoder from it without parsing the vocabulary
+    # or the merges; None, or an extension that does not read its kind, builds from the tokenizer.json.
     prebuilt_encoder: str | None = None
     prebuilt_encoder_sha256: str | None = None
 

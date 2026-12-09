@@ -11,10 +11,10 @@ place of rebuilding the merge table; it is recorded only if its encoder gives th
 Where that extension reads them, the rank file's decoded tokens and the short-cache seed they give are written beside
 it as encoder tables, which with the merge pairs build the same encoder without reading the rank file; they are
 recorded only if that encoder has the paired build's seed state and gives the rank file's ids on every text.
-Without ``--ranks-scheme``, where that extension writes it, the byte-level BPE encoder it builds from the
-tokenizer.json is written out whole as a prebuilt encoder, which it builds the same encoder from without parsing the
-JSON; it is recorded only if that encoder has the tokenizer.json build's seed state and gives the tokenizer's ids on
-every text.
+Without ``--ranks-scheme``, where that extension writes it, the encoder it builds from the tokenizer.json (a
+byte-level BPE or a SentencePiece model) is written out whole as a prebuilt encoder, which it builds the same encoder
+from without parsing the vocabulary or the merges; it is recorded only if that encoder has the tokenizer.json build's
+state and gives the tokenizer's ids on every text.
 
 Usage:
     python scripts/before_training/audit_tokenizer.py <snapshot dir> --texts <file.parquet> [...] [--column text]
@@ -109,7 +109,7 @@ def main() -> None:
                 }
     if prebuilt is not None:
         (snapshot_digest,) = entry
-        prebuilt_name = f"{snapshot_digest}.bpe"
+        prebuilt_name = f"{snapshot_digest}.{'bpe' if prebuilt[0][:8] == b'HALOBPE1' else 'spm'}"
         TOKENIZER_RANKS_DIR.mkdir(exist_ok=True)
         (TOKENIZER_RANKS_DIR / prebuilt_name).write_bytes(prebuilt[0])
         entry[snapshot_digest] |= {
@@ -162,23 +162,33 @@ def _encoder_tables(ranks: Path, pairs: Path, config: str, scheme: str, ranked, 
 
 
 def _prebuilt_encoder(snapshot: str):
-    """The byte-level BPE encoder Halo's gigatoken extension builds from ``snapshot``'s tokenizer.json, written out
-    whole, with the encoder that extension builds back from that file, if it writes one here; checked to have the
-    tokenizer.json build's seed state and to write the same file again. None without such an extension, or for a
-    SentencePiece model."""
+    """The encoder Halo's gigatoken extension builds from ``snapshot``'s tokenizer.json, written out whole, with the
+    encoder that extension builds back from that file, if it writes that kind here: a byte-level BPE's (checked to
+    have the json build's seed state and to write the same file again) or a SentencePiece model's (checked to have
+    the json build's model digest). None without such an extension."""
     extension = load_patched_gigatoken(version("gigatoken"))
-    if extension is None or not hasattr(extension.BPETokenizer, "from_bpe_snapshot"):
+    if extension is None:
         return None
-    built = extension.load_hf_json((Path(snapshot) / "tokenizer.json").read_bytes())
-    if not isinstance(built, extension.BPETokenizer):
+    data = (Path(snapshot) / "tokenizer.json").read_bytes()
+    built = extension.load_hf_json(data)
+    if isinstance(built, extension.BPETokenizer) and hasattr(extension.BPETokenizer, "from_bpe_snapshot"):
+        prebuilt, read, suffix = built._bpe_snapshot(), extension.BPETokenizer.from_bpe_snapshot, ".bpe"
+    elif hasattr(extension, "_sentencepiece_snapshot") and hasattr(
+        extension.SentencePieceTokenizer, "from_sentencepiece_snapshot"
+    ):
+        prebuilt, suffix = extension._sentencepiece_snapshot(data), ".spm"
+        read = extension.SentencePieceTokenizer.from_sentencepiece_snapshot
+    else:
         return None
-    prebuilt = built._bpe_snapshot()
-    with tempfile.NamedTemporaryFile(suffix=".bpe") as staged:
+    with tempfile.NamedTemporaryFile(suffix=suffix) as staged:
         staged.write(prebuilt)
         staged.flush()
-        rebuilt = extension.BPETokenizer.from_bpe_snapshot(staged.name)
-    if rebuilt._seed_state_digest() != built._seed_state_digest() or rebuilt._bpe_snapshot() != prebuilt:
-        raise SystemExit("the prebuilt encoder builds another seed state or merge table than the tokenizer.json")
+        rebuilt = read(staged.name)
+    if suffix == ".bpe":
+        if rebuilt._seed_state_digest() != built._seed_state_digest() or rebuilt._bpe_snapshot() != prebuilt:
+            raise SystemExit("the prebuilt encoder builds another seed state or merge table than the tokenizer.json")
+    elif rebuilt._state_digest() != built._state_digest():
+        raise SystemExit("the prebuilt SentencePiece model differs from the tokenizer.json build")
     return prebuilt, rebuilt
 
 
