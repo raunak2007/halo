@@ -1,0 +1,13 @@
+{
+ "n": 1034,
+ "execution_accuracy": 0.7988394584139265,
+ "no_query": 0,
+ "missing": 0,
+ "vs_base": {
+  "difference": 0.09090909090909091,
+  "ci_low": 0.06576402321083172,
+  "ci_high": 0.11605415860735009,
+  "tuned_only": 143,
+  "base_only": 49
+ }
+}

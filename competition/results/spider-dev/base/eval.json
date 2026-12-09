@@ -1,0 +1,46 @@
+{
+ "tag": "muse-base-p",
+ "vllm_serve": "vllm serve meta-models/Muse-Glimmer-30B --port 8000 --host 0.0.0.0 --api-key *** --max-model-len 8192 --gpu-memory-utilization 0.90 --seed 0 --revision 1297fd7dfeac4598948a5d15886968435c81c2b7 --served-model-name ftmodel --chat-template /ft/templates/muse-glimmer-reasoning-effort.jinja --enable-auto-tool-choice --tool-call-parser muse_glimmer --reasoning-parser muse_glimmer",
+ "eval_args": [
+  "--env_type",
+  "exam_qa",
+  "--dataset",
+  "/ft/data/spider_sql/eval/spider_dev.jsonl",
+  "--split",
+  "train",
+  "--prompt_field",
+  "question",
+  "--answer_field",
+  "answer",
+  "--id_field",
+  "id",
+  "--num_examples",
+  "0",
+  "--num_samples",
+  "1",
+  "--max_workers",
+  "128",
+  "--max_turns",
+  "1",
+  "--temperature",
+  "0.0",
+  "--top_p",
+  "1.0",
+  "--max_tokens",
+  "1024",
+  "--env_kwargs",
+  "{\"system_prompt\": \"You write one SQLite query that answers the question over the database below. Reply with the query only.\\n\\nReasoning strength: low.\"}"
+ ],
+ "exam_qa_client": {
+  "per_seed": {
+   "0": {
+    "n": 1034,
+    "graded": 1034,
+    "success@1": 0.16634429400386846,
+    "mean_reward": 0.16634429400386846,
+    "errors": 0
+   }
+  },
+  "client_seed": false
+ }
+}
