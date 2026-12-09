@@ -53,6 +53,12 @@ class AuditedTokenizer:
     # extension without it, reads the rank file.
     encoder_tables: str | None = None
     encoder_tables_sha256: str | None = None
+    # With no rank file, the encoder Halo's gigatoken extension builds from the tokenizer.json, written out whole
+    # (ids, every merge into each token, the short-cache seed, the added tokens), under TOKENIZER_RANKS_DIR: that
+    # extension builds the same encoder from it without parsing the JSON; None, or an extension without it, builds
+    # from the tokenizer.json.
+    prebuilt_encoder: str | None = None
+    prebuilt_encoder_sha256: str | None = None
 
     def matches_probe_ids(self, ids: list[list[int]] | None) -> bool:
         """Whether ``ids`` are the recorded tokenizer's ids of ``probes``, one list per probe."""

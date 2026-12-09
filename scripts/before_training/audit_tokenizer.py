@@ -11,6 +11,10 @@ place of rebuilding the merge table; it is recorded only if its encoder gives th
 Where that extension reads them, the rank file's decoded tokens and the short-cache seed they give are written beside
 it as encoder tables, which with the merge pairs build the same encoder without reading the rank file; they are
 recorded only if that encoder has the paired build's seed state and gives the rank file's ids on every text.
+Without ``--ranks-scheme``, where that extension writes it, the byte-level BPE encoder it builds from the
+tokenizer.json is written out whole as a prebuilt encoder, which it builds the same encoder from without parsing the
+JSON; it is recorded only if that encoder has the tokenizer.json build's seed state and gives the tokenizer's ids on
+every text.
 
 Usage:
     python scripts/before_training/audit_tokenizer.py <snapshot dir> --texts <file.parquet> [...] [--column text]
@@ -67,9 +71,15 @@ def main() -> None:
         staged.write_bytes(ranks)
         config = str(Path(args.snapshot) / "tokenizer_config.json")
         ranked = gigatoken.gigatoken_rs.BPETokenizer.from_tiktoken_model(str(staged), config, args.ranks_scheme)
+    prebuilt = None if args.ranks_scheme else _prebuilt_encoder(args.snapshot)
+    prebuilt_encoder = prebuilt[1] if prebuilt is not None else None
     for text in texts:
         want = tokenizer(text, add_special_tokens=False)["input_ids"]
-        for name, encoder in (("gigatoken", native), ("its rank file", ranked)):
+        for name, encoder in (
+            ("gigatoken", native),
+            ("its rank file", ranked),
+            ("its prebuilt encoder", prebuilt_encoder),
+        ):
             if encoder is not None and (got := encoder.encode(text).tolist()) != want:
                 raise SystemExit(f"{name} diverges on {text[:80]!r}: {want[:10]}... != {got[:10]}...")
     entries = json.loads(AUDITED_TOKENIZERS_FILE.read_text()) if AUDITED_TOKENIZERS_FILE.exists() else {}
@@ -97,6 +107,15 @@ def main() -> None:
                     "encoder_tables": tables_name,
                     "encoder_tables_sha256": hashlib.sha256(tables).hexdigest(),
                 }
+    if prebuilt is not None:
+        (snapshot_digest,) = entry
+        prebuilt_name = f"{snapshot_digest}.bpe"
+        TOKENIZER_RANKS_DIR.mkdir(exist_ok=True)
+        (TOKENIZER_RANKS_DIR / prebuilt_name).write_bytes(prebuilt[0])
+        entry[snapshot_digest] |= {
+            "prebuilt_encoder": prebuilt_name,
+            "prebuilt_encoder_sha256": hashlib.sha256(prebuilt[0]).hexdigest(),
+        }
     entries.update(entry)
     AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
     print(f"audited {args.snapshot} on {len(texts)} texts: {next(iter(entry))}")
@@ -140,6 +159,27 @@ def _encoder_tables(ranks: Path, pairs: Path, config: str, scheme: str, ranked, 
         if built.encode(text).tolist() != ranked.encode(text).tolist():
             raise SystemExit(f"the encoder tables diverge from the rank file on {text[:80]!r}")
     return tables
+
+
+def _prebuilt_encoder(snapshot: str):
+    """The byte-level BPE encoder Halo's gigatoken extension builds from ``snapshot``'s tokenizer.json, written out
+    whole, with the encoder that extension builds back from that file, if it writes one here; checked to have the
+    tokenizer.json build's seed state and to write the same file again. None without such an extension, or for a
+    SentencePiece model."""
+    extension = load_patched_gigatoken(version("gigatoken"))
+    if extension is None or not hasattr(extension.BPETokenizer, "from_bpe_snapshot"):
+        return None
+    built = extension.load_hf_json((Path(snapshot) / "tokenizer.json").read_bytes())
+    if not isinstance(built, extension.BPETokenizer):
+        return None
+    prebuilt = built._bpe_snapshot()
+    with tempfile.NamedTemporaryFile(suffix=".bpe") as staged:
+        staged.write(prebuilt)
+        staged.flush()
+        rebuilt = extension.BPETokenizer.from_bpe_snapshot(staged.name)
+    if rebuilt._seed_state_digest() != built._seed_state_digest() or rebuilt._bpe_snapshot() != prebuilt:
+        raise SystemExit("the prebuilt encoder builds another seed state or merge table than the tokenizer.json")
+    return prebuilt, rebuilt
 
 
 if __name__ == "__main__":

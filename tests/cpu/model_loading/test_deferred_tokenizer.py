@@ -876,3 +876,141 @@ def test_a_sentencepiece_audit_builds_on_a_thread_and_its_rust_eos_pass_bakes_th
     rows = tb.audited_gigatoken_encoder(tokenizer, native).encode_strings_with_eos(pa.array(texts), eos_id, 4)
     assert rows.num_chunks == 4
     assert rows.to_pylist() == [ids + [eos_id] for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
+
+
+# A prebuilt encoder: the patched extension's tokenizer.json build of a rank-less byte-level BPE, written out whole.
+
+_PATCHED_BPE = getattr(pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION), "BPETokenizer", None)
+needs_prebuilt_encoder = pytest.mark.skipif(
+    not hasattr(_PATCHED_BPE, "from_bpe_snapshot"),
+    reason="the patched gigatoken extension here does not read a prebuilt encoder",
+)
+
+
+def _record_prebuilt(model_dir: Path, audited: dt.AuditedTokenizer, ranks_dir: Path) -> dt.AuditedTokenizer:
+    """``audited`` with the prebuilt encoder the patched extension writes from ``model_dir``'s tokenizer.json."""
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    prebuilt = extension.load_hf_json((model_dir / "tokenizer.json").read_bytes())._bpe_snapshot()
+    (ranks_dir / "snapshot.bpe").write_bytes(prebuilt)
+    entries = json.loads(dt.AUDITED_TOKENIZERS_FILE.read_text())
+    entries[audited.snapshot] |= {
+        "prebuilt_encoder": "snapshot.bpe",
+        "prebuilt_encoder_sha256": hashlib.sha256(prebuilt).hexdigest(),
+    }
+    dt.AUDITED_TOKENIZERS_FILE.write_text(json.dumps(entries))
+    return dt.find_audited_tokenizer(model_dir)
+
+
+@pytest.fixture
+def prebuilt(snapshot, audited, tmp_path, monkeypatch) -> dt.AuditedTokenizer:
+    """The rank-less audit with the prebuilt encoder of the snapshot's tokenizer.json, in a directory of its own."""
+    ranks_dir = tmp_path / "ranks"
+    ranks_dir.mkdir()
+    monkeypatch.setattr(tb, "TOKENIZER_RANKS_DIR", ranks_dir)
+    return _record_prebuilt(snapshot, audited, ranks_dir)
+
+
+def _no_json_build(model_dir, extension):
+    raise AssertionError("built from the tokenizer.json")
+
+
+@needs_patched_extension
+@needs_prebuilt_encoder
+def test_a_prebuilt_encoder_builds_the_tokenizer_json_encoder_without_the_json(snapshot, prebuilt, monkeypatch):
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    from_json = extension.load_hf_json((snapshot / "tokenizer.json").read_bytes())
+    monkeypatch.setattr(tb, "_json_backend", _no_json_build)
+    read = tb._audited_backend(str(snapshot), prebuilt, extension)
+    assert isinstance(read, extension.BPETokenizer)
+    assert read._seed_state_digest() == from_json._seed_state_digest()
+    assert read._bpe_snapshot() == from_json._bpe_snapshot()
+    texts = [text for text in TEXTS if text] + prebuilt.probes
+    assert [read.encode(t).tolist() for t in texts] == [from_json.encode(t).tolist() for t in texts]
+    assert prebuilt.matches_probe_ids([read.encode(p).tolist() for p in prebuilt.probes])
+    path = str(tb.TOKENIZER_RANKS_DIR / prebuilt.prebuilt_encoder)
+    assert _steps_inside(lambda: extension.BPETokenizer.from_bpe_snapshot(path)) > 0
+
+
+class _PrebuiltReader:
+    """A stand-in BPETokenizer class of a patched extension that reads a prebuilt encoder."""
+
+    @staticmethod
+    def from_bpe_snapshot(path):
+        return ("prebuilt", Path(path).read_bytes())
+
+
+def test_a_prebuilt_encoder_is_read_only_when_it_is_the_recorded_file_and_the_extension_reads_it(
+    snapshot, audited, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(tb, "TOKENIZER_RANKS_DIR", tmp_path)
+    (tmp_path / "snapshot.bpe").write_bytes(b"HALOBPE1 recorded")
+    digest = hashlib.sha256(b"HALOBPE1 recorded").hexdigest()
+    recorded = dataclasses.replace(audited, prebuilt_encoder="snapshot.bpe", prebuilt_encoder_sha256=digest)
+    reading = types.SimpleNamespace(**vars(_extension(eos_pass=True)), BPETokenizer=_PrebuiltReader)
+    from_json = ("built", (snapshot / "tokenizer.json").read_bytes())
+    assert tb._audited_backend(str(snapshot), recorded, reading) == ("prebuilt", b"HALOBPE1 recorded")
+    # An extension that does not read it, an edited or missing file, or no record: the tokenizer.json build.
+    assert tb._audited_backend(str(snapshot), recorded, _extension(eos_pass=True)) == from_json
+    edited = dataclasses.replace(recorded, prebuilt_encoder_sha256="0" * 64)
+    assert tb._audited_backend(str(snapshot), edited, reading) == from_json
+    assert tb._audited_backend(str(snapshot), audited, reading) == from_json
+    (tmp_path / "snapshot.bpe").unlink()
+    assert tb._audited_backend(str(snapshot), recorded, reading) == from_json
+
+
+@needs_patched_extension
+@needs_prebuilt_encoder
+def test_a_damaged_prebuilt_encoder_is_refused(prebuilt):
+    path = tb.TOKENIZER_RANKS_DIR / prebuilt.prebuilt_encoder
+    path.write_bytes(path.read_bytes()[:-1])
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    with pytest.raises(ValueError, match="not a BPE snapshot: truncated"):
+        extension.BPETokenizer.from_bpe_snapshot(str(path))
+
+
+@needs_patched_extension
+@needs_prebuilt_encoder
+def test_inklings_prebuilt_encoder_builds_on_a_thread_and_bakes_the_loaded_tokenizers_rows(
+    inkling2_snapshot, tmp_path, monkeypatch
+):
+    tokenizer = AutoTokenizer.from_pretrained(inkling2_snapshot)
+    audit = tmp_path / "audited_tokenizers.json"
+    audit.write_text(
+        json.dumps(dt.record_audited_tokenizer(tokenizer, inkling2_snapshot, tb._equivalence_probes(tokenizer)))
+    )
+    monkeypatch.setattr(dt, "AUDITED_TOKENIZERS_FILE", audit)
+    monkeypatch.setattr(tb, "TOKENIZER_RANKS_DIR", tmp_path)
+    audited = _record_prebuilt(inkling2_snapshot, dt.find_audited_tokenizer(inkling2_snapshot), tmp_path)
+    assert audited.ranks is None and audited.prebuilt_encoder is not None
+    assert tb.audited_gigatoken_builds_on_a_thread(audited)
+    monkeypatch.setattr(tb, "_json_backend", _no_json_build)
+    native = tb.start_audited_gigatoken(str(inkling2_snapshot), audited).result()
+    assert isinstance(native, pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION).BPETokenizer)
+    rng = np.random.default_rng(0)
+    # Words the vocabulary holds whole but its merges do not build, so they encode right only through ignore_merges.
+    words = np.array(["Klebsiella", "chffff", "VBORw", "AAAANSUh", " gibbs", "δέλτα", "🚀", "", "fox."])
+    texts = [text for text in TEXTS if text] + ["\n".join(rng.choice(words, size=n)) for n in (600_000, 3)]
+    texts.append(f"before {tokenizer.eos_token} after")
+    eos_id = tokenizer.eos_token_id
+    rows = tb.audited_gigatoken_encoder(tokenizer, native).encode_strings_with_eos(pa.array(texts), eos_id, 4)
+    assert rows.to_pylist() == [ids + [eos_id] for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
+
+
+def _audit_script() -> types.ModuleType:
+    import importlib.util
+
+    path = Path(__file__).parents[3] / "scripts" / "before_training" / "audit_tokenizer.py"
+    spec = importlib.util.spec_from_file_location("audit_tokenizer_script", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@needs_patched_extension
+@needs_prebuilt_encoder
+def test_the_audit_writes_the_prebuilt_encoder_of_the_tokenizer_json_build(snapshot):
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    prebuilt, rebuilt = _audit_script()._prebuilt_encoder(str(snapshot))
+    from_json = extension.load_hf_json((snapshot / "tokenizer.json").read_bytes())
+    assert prebuilt[:8] == b"HALOBPE1" and prebuilt == from_json._bpe_snapshot()
+    assert rebuilt._seed_state_digest() == from_json._seed_state_digest()
