@@ -372,11 +372,14 @@ class _GigatokenBatchEncoder:
 
 def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: ModuleType) -> Any | None:
     """``extension``'s gigatoken backend from the audit's rank file, if it records one and the file is the one it
-    records (with none, from the snapshot's tokenizer.json where :func:`_builds_json_backend` holds for ``extension``);
-    with the audit's merge pairs when the extension reads them and the file is the one recorded. With the audit's
-    encoder tables too, under the same conditions, the backend is built from them and the merge pairs, as the audit
-    checked it gives the rank file's encoder, and the rank file is not read."""
+    records; with the audit's merge pairs when the extension reads them and the file is the one recorded. With the
+    audit's encoder tables too, under the same conditions, the backend is built from them and the merge pairs, as the
+    audit checked it gives the rank file's encoder, and the rank file is not read. With no rank file, it is built from
+    the audit's prebuilt encoder under the same conditions, which the audit checked gives the tokenizer.json build's
+    encoder, else from the snapshot's tokenizer.json where :func:`_builds_json_backend` holds for ``extension``."""
     if audited.ranks is None or audited.ranks_scheme is None:
+        if (prebuilt := _audited_prebuilt_encoder(audited, extension)) is not None:
+            return extension.BPETokenizer.from_bpe_snapshot(str(prebuilt))
         return _json_backend(model_dir, extension)
     config = str(Path(model_dir) / "tokenizer_config.json")
     pairs = _audited_merge_pairs(audited, extension)
@@ -427,6 +430,17 @@ def _audited_encoder_tables(audited: AuditedTokenizer, extension: ModuleType) ->
     if not tables.is_file() or hashlib.sha256(tables.read_bytes()).hexdigest() != audited.encoder_tables_sha256:
         return None
     return tables
+
+
+def _audited_prebuilt_encoder(audited: AuditedTokenizer, extension: ModuleType) -> Path | None:
+    """The audit's prebuilt encoder file, if it records one, ``extension`` reads it and it is the file recorded."""
+    reader = getattr(extension, "BPETokenizer", None)
+    if audited.prebuilt_encoder is None or not hasattr(reader, "from_bpe_snapshot"):
+        return None
+    prebuilt = TOKENIZER_RANKS_DIR / audited.prebuilt_encoder
+    if not prebuilt.is_file() or hashlib.sha256(prebuilt.read_bytes()).hexdigest() != audited.prebuilt_encoder_sha256:
+        return None
+    return prebuilt
 
 
 def build_audited_gigatoken(
