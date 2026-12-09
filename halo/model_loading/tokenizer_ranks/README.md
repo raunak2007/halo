@@ -24,6 +24,15 @@ devbench FineWeb sample, and the audit script records one only after its encoder
 state and gives the rank file's ids on every audited text.
 
 This branch's audited snapshot, of [thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) at revision `885d78bfca61a7e9a498e33cfa7ad35850533b8c`, has no rank file: its vocabulary is not rank-ordered: 482 tokens are not one merge of two lower-ranked tokens,
-and 51 are reachable only by the whole-pretoken lookup (`ignore_merges`), which gigatoken's rank-file build cannot
-represent, so the
-encoder is built from the snapshot's own `tokenizer.json`.
+128,564 come from more than one merge, and 51 are reachable only by the whole-pretoken lookup (`ignore_merges`), which
+gigatoken's rank-file build cannot represent.
+
+A `.bpe` file is the BPE snapshot of an encoder Halo's gigatoken extension built from a byte-level `tokenizer.json`
+(`_bpe_snapshot`), all little-endian u32: `HALOBPE1`, the flags (ignore_merges, NFC, add_prefix_space, explicit merge
+ranks), the pretokenizer scheme's name, the counts, one byte offset per id plus one and the ids' bytes, every merge as
+`(left, right, merged, rank)` in rank order, the short (1 to 15 byte) entries whose seed is not their own id, and the
+added tokens. The extension rebuilds the encoder from it (`from_bpe_snapshot`, without the GIL) in about 30 ms, where
+the `tokenizer.json` build takes about 0.5 s, checking that each merge joins its parts' bytes. The audit script, run
+with no rank scheme, records one only after the encoder built back from it has the `tokenizer.json` build's seed state,
+writes the same file again and gives the tokenizer's ids on every audited text. This branch's is Inkling 2 Small's; it
+is derived from that tokenizer's files (Apache-2.0).
