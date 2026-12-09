@@ -1,16 +1,22 @@
 # Faster raw-text tokenization in Halo
 
 Team lead: @raunak2007
-Track: opt-hf, tokenization category, reference row `qwen3-4b-tokenization-cpu16`
-Code: https://github.com/raunak2007/halo/tree/work
+Track: opt-gemma, tokenization category, reference row `gemma4-26b-a4b-tokenization-cpu16`
+Code: https://github.com/raunak2007/halo/tree/opt-gemma
 
 ## Result
 
-On the reference row, our change speeds up Halo's tokenize stage by **160.15x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+On the Gemma 4 reference row, our change speeds up Halo's tokenize stage by **30.17x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
-| submitted: `8bb14493` vs base `db5cca3f`, Dec 2 kit, clean checkout | 2.65 M | 423.98 M | **160.147x** |
+| submitted: `2322afb0` vs base `db5cca3f`, Dec 2 kit, clean checkout | 2.85 M | 86.04 M | **30.170x** |
+
+This branch carries the code of our opt-hf submission, whose rounds were all measured on the Qwen3-4B row (`qwen3-4b-tokenization-cpu16`, 160.147x for the final code there). Its Gemma 4 runs are the first row above; for the record, the history below is the Qwen3 row's:
+
+| run (measured on the Qwen3-4B row) | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
+|---|---|---|---|
+| the populated Parquet mapping, the final code (`8bb14493`) | 2.65 M | 423.98 M | 160.147x |
 | encoder tables, the overlapped write and the mapping released on a thread (`b5bb539f`) | 2.55 M | 367.24 M | 144.157x |
 | pages decoded into place and the early build (`a98ce7c5`) | 3.21 M | 456.93 M | 142.513x |
 | the encoder build's seed merges on all threads (`43b33be8`) | 2.94 M | 324.58 M | 110.534x |
@@ -37,7 +43,9 @@ The kit's clock covers loading the tokenizer and the sample as well as the token
 
 ## What was slow
 
-A raw-text bake (`mode: text`) ran a per-row map. Each document went through the tokenizer's `__call__` alone, and a second pass copied every row back into Python to drop the empty ones. We took the costs out in twenty-seven rounds.
+A raw-text bake (`mode: text`) ran a per-row map. Each document went through the tokenizer's `__call__` alone, and a second pass copied every row back into Python to drop the empty ones. We took the costs out in twenty-seven rounds, each measured on the Qwen3-4B row; Gemma 4's tokenizer (SentencePiece-style BPE (`GemmaTokenizer`: spaces as `▁`, byte fallback), EOS `<eos>` (1)) is audited too, but its audit records no rank file: it is not a byte-level BPE: it merges text whose spaces are replaced by `▁`, with byte fallback for characters outside its vocabulary, which a tiktoken rank file of byte strings and gigatoken's byte-level pretokenizer schemes cannot express (its special tokens also sit inside the vocabulary, from id 0), so gigatoken builds its encoder from the snapshot's `tokenizer.json`.
+
+On this row the audited tokenizer has no rank file (see Limits), so not every step below runs. These do: 1-8, 13, 14 (the extension is committed), the file kept in memory of 16, 17, the page decode of 20, the single version lookup and the streamed hash of 22, 24, 26 and 27. These start from the rank file, merge table or encoder tables, or run in the rebuilt extension's encoder, and do not run here: 9-12, 15, the merge table of 16, 18, 19, 21, 23 and 25, and the hash on a thread of 22.
 
 1. **The encoder** (1.40x, then 8.67x). Hugging Face's `encode_batch_fast` encodes Qwen3's text at about 0.8M tokens per second on one CPU. gigatoken, a Rust BPE encoder that Halo already ships as an optional backend and that the Halo image installs, does 22–34M on the same CPU and gives the same ids. Our second version encoded through it inside `datasets`' map, built Arrow rows without a Python int per token, and let forked workers inherit the encoder instead of unpickling a 10 MB tokenizer each.
 2. **Cold workers.** Profiling the 8.67x version on the 16-CPU container showed the encode was still most of the stage. Each forked worker started gigatoken with an empty pretoken cache and redid the merges of the same frequent words, so the 16 workers took 1.3–1.6 s each. One `encode_batch` call over the whole sample on gigatoken's own thread pool, whose threads share their caches, took 0.83 s.
@@ -66,11 +74,13 @@ A raw-text bake (`mode: text`) ran a per-row map. Each document went through the
 25. **A 1 MiB pair-rank grid** (measured officially together with step 26). Each BPE merge looks up a pair's merged id in a dense grid when both sides are below 2^11, and otherwise in a flat hash table that holds every pair. The grid, 16 MiB, was sized for a large shared L3. Profiling the encode on the Mac, one thread, cold, on the sample: words missing from the pretoken cache spend about 25% of the encode merging, about 5.7 merges each. That time is the serial chain of lookups, not the lookups' count, and the 16 MiB grid is evicted between misses by the cache's own traffic. The grid now covers pairs with both sides below 2^9 (1 MiB): the byte tokens and the earliest merged ids. The flat table answers the rest, with the same values, so the ids are the same (the same digest on the 100,000-text sample). On the Mac the single-thread cold encode went from 1.57 s to 1.31–1.42 s in two of three interleaved rounds, and the third was within noise. A 4 MiB grid (2^10) showed no gain.
 26. **The Parquet mapping released after the encode is taken** (142.51x, then 144.16x, with steps 21–25). An early encode's windowed decode reads a memory map of the whole Parquet file. The map was dropped when the row group had been read, and unmapping the sample's 287 MB file took 13–14 ms on Linux, between the last window and the start of the encode. `_read_row_group` now hands the map to its caller when asked (`hold`), and only the early-encode load and a prefetch for an offered schema ask (`halo/data/sources/loading.py`, `halo/model_loading/early_text_encode.py`). The started encode holds the map. `take()` hands it, after the join and on every path including a declined take, to a short-lived thread that drops it. Unmapping does not hold the GIL: a thread dropping the 287 MB map left the main thread's longest pause at 0.05 ms. A withdrawn encode releases the map in place, `tokenize_dataset` releases whatever an untaken encode still holds once the native bakes are done, and every other load unmaps where it did. On the Mac the gap between the last window and the encode went from 4.6 ms to 0.1 ms (medians of 9), and the column and its ids match pyarrow's. Tests in `tests/cpu/model_loading/test_early_text_encode.py` and `test_deferred_tokenizer.py` check that the map is held until the take and released after it, and released by a declined take, a withdrawn or untaken encode and a bake that does not take the encode, and that a prefetch with no encode offered holds none. Steps 24 to 26 were timed together: in turns in one container (14 launches each), they took the clock's median from 0.289 s to 0.279 s, and in a later run of the same kind the clock's median was 0.2935 s for the 142.51x version and 0.2635 s with steps 21–26. In the official run the base was 2.55 M and the head 367.24 M text-tokens/s, both slower than in the 142.51x run (3.21 M and 456.93 M): that container ran slowly throughout.
 
-27. **The Parquet file mapped populated** (160.15x, from 144.16x). The windowed decode read the file through `pa.memory_map`, so its threads faulted the 287 MB sample in a page at a time, and under gVisor each fault is a trip to the sandbox's kernel. Where `mmap` has `MAP_POPULATE` (Linux), `halo/data/sources/loading.py` now maps the file with it in one call and wraps the mapping in a `pa.Buffer` of the file's size. The hold from step 26 keeps it alive, the mapping goes with the last buffer over it, and the file is closed once mapped. Where `mmap` has no `MAP_POPULATE` (macOS) or the mapping fails, pyarrow maps the file as before. On Modal's 16 CPUs a parallel read of the file took 20.3 ms on a fresh mapping and 14.5 ms on a populated one. Tests in `tests/cpu/model_loading/test_early_text_encode.py` check that the mapping is populated where `mmap` can, that both mappings give the same table, that the load leaves no file descriptor open, and that the map is still handed to the encode and released by the take. In turns in one container the clock's median went from 0.212 s to 0.2035 s (20 launches each) and from 0.3025 s to 0.2905 s (14 each). In another such run it was 0.2975 s for the 142.51x version and 0.258 s with step 27. In the official run the base was 2.65 M and the head 423.98 M text-tokens/s.
+27. **The Parquet file mapped populated** (160.15x, from 144.16x). The windowed decode read the file through `pa.memory_map`, so its threads faulted the 287 MB sample in a page at a time, and under gVisor each fault is a trip to the sandbox's kernel. Where `mmap` has `MAP_POPULATE` (Linux), `halo/data/sources/loading.py` now maps the file with it in one call and wraps the mapping in a `pa.Buffer` of the file's size. The hold from step 26 keeps it alive, the mapping goes with the last buffer over it, and the file is closed once mapped. Where `mmap` has no `MAP_POPULATE` (macOS) or the mapping fails, pyarrow maps the file as before. On Modal's 16 CPUs a parallel read of the file took 20.3 ms on a fresh mapping and 14.5 ms on a populated one. Tests in `tests/cpu/model_loading/test_early_text_encode.py` check that the mapping is populated where `mmap` can, that both mappings give the same table, that the load leaves no file descriptor open, and that the map is still handed to the encode and released by the take. In turns in one container the clock's median went from 0.212 s to 0.2035 s (20 launches each) and from 0.3025 s to 0.2905 s (14 each). In another such run it was 0.2975 s for the 142.51x version and 0.258 s with step 27. In the official run the base was 2.85 M and the head 86.04 M text-tokens/s.
 
 We also tried a few things that didn't pay off: wider batches, int32 output, an idea from [mevlanayalcin's `opt-hf` branch](https://github.com/mevlanayalcin/halo/tree/opt-hf) (4% within noise on our first version, when the rows were built in Python, and 0.322 s against 0.3195 s median clock on the current stack, 12 launches each), warming gigatoken's pretoken cache with the vocabulary, a miss cache shared by gigatoken's worker threads (the same ids, but the first encode in a fresh process was no faster: 0.367 s with it against 0.345 s without, median of 6), writing the cache file through a memory map on 16 threads (slower on the container's disk), running the map in process through `datasets`, a second try at the shared miss cache, lock-free and prefetched ahead (it caught 1.24 M of 2.12 M repeated misses at 16 threads, but CPU per cold encode stayed at 2.70–2.78 s against 2.69–2.81 s, on the Mac), a seed of every two-token word the vocabulary can form (34.6 M words, a 560 MB file, to cover 19% of the misses), and freezing Python's collector at the tokenizer load (0.272 s against 0.2635 s median clock, 14 launches each). That last one halved CPU time but left the clock where it was, because `datasets`' per-batch Python work took the place of the worker startup it saved.
 
 ## What we changed
+
+On this row the rank-file, merge-table and encoder-tables parts of the bullets below, and the rebuilt extension's encode-side methods, do not run: Gemma 4's audit records none of those files, and its encoder is the installed gigatoken's, built from `tokenizer.json`. The extension decodes the text column's pages.
 
 - `halo/model_loading/tokenizer_backend.py`: for a stock fast tokenizer, `build_batch_encoder` builds a gigatoken encoder and runs Halo's equivalence probes through it. If every probe gives the ids `__call__` gives, the bake encodes through gigatoken; if gigatoken is missing, cannot load the tokenizer or differs on any probe, it keeps `encode_batch_fast`, and `HALO_NATIVE_TEXT_ENCODE=0` turns the gigatoken path off. `encode_strings_with_eos` takes an Arrow string array, builds gigatoken's input from its buffers with no Python string per text, encodes it in one parallel call, and assembles each document's ids and EOS into Arrow arrays on one thread per CPU.
 - `halo/data/preprocessed/native_text_bake.py`: for a packed raw-text bake in a run of one process, `tokenize_dataset` skips the map and returns those rows as a dataset keyed as the map's output would be. A multi-rank run, whose ranks share the map's cache file, an index-mapped dataset or a non-string column keeps the map.
@@ -90,20 +100,20 @@ The 19.01x version had a bug the sample does not reach: a column holding null do
 We used Halo's reference kit, unmodified:
 
 ```bash
-python scripts/benchmarks/reference/compare.py run qwen3-4b-tokenization-cpu16 --base db5cca3f2f529557a50dc9c76d116469dfbbdb32 --repeats 3
+python scripts/benchmarks/reference/compare.py run gemma4-26b-a4b-tokenization-cpu16 --base db5cca3f2f529557a50dc9c76d116469dfbbdb32 --repeats 3
 ```
 
-The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches, each a cold run over the whole pinned sample. `result.json` and every launch's log are in `competition/results/qwen3-4b-tokenization-cpu16/`, with the earlier runs in `earlier-*/`.
+The kit ran inside the public image `public.ecr.aws/whitecircle/halo:hopper-1.3.0`, CPU only, with 16 map workers pinned to CPUs 0–15. Each side got one discarded warm-up launch, then 3 interleaved launches, each a cold run over the whole pinned sample. `result.json` and every launch's log are in `competition/results/gemma4-26b-a4b-tokenization-cpu16/`, with the earlier runs in `earlier-*/`.
 
 To reproduce one launch (under 2 minutes from empty caches, download included):
 
 ```bash
-python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu16
+python scripts/benchmarks/reference/compare.py measure gemma4-26b-a4b-tokenization-cpu16
 ```
 
 ## Models, data and software
 
-- Tokenizer: `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f17c01a7cc42f958dc650907174af0554`
+- Tokenizer: `google/gemma-4-26B-A4B-it`, revision `4d7ae4984b7db7de8f8457170b3f1a419ee76d52` (SentencePiece-style BPE (`GemmaTokenizer`: spaces as `▁`, byte fallback), EOS `<eos>` (1); built by gigatoken from its `tokenizer.json`, no rank file; the rounds above used `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f17c01a7cc42f958dc650907174af0554`)
 - Data: `HuggingFaceFW/fineweb-edu`, config `sample-10BT`, revision `87f09149ef4734204d70ed1d046ddc9ca3f2b8f9`, the first 100,000 rows of `sample/10BT/000_00000.parquet`
 - In the image: gigatoken 0.9.0, awkward, transformers 5.24.1, tokenizers 0.23.1, datasets 5.0.1, pyarrow 24.0.0, Python 3.12.3
 
@@ -122,12 +132,14 @@ python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu
 
 ## Limits
 
-- The full speed-up needs the gigatoken extra, which the Halo image installs. Without it, or for a tokenizer gigatoken cannot load or that differs on a probe, bakes keep `encode_batch_fast` (1.40x on this row).
+- The full speed-up needs the gigatoken extra, which the Halo image installs. Without it, or for a tokenizer gigatoken cannot load or that differs on a probe, bakes keep `encode_batch_fast` (1.40x on the Qwen3 row; not measured on this one).
 - gigatoken is checked on Halo's probe texts, not on every text a bake encodes.
 - The native bake covers packed raw-text bakes in a run of one process. Its rows stay in memory rather than in a `datasets` cache file, so a later multi-worker step, such as packing on the data-processing row, copies them into its workers, and a rerun encodes again.
 - Prompt-completion and preference bakes still call `__call__` once per row, as do slow tokenizers and tokenizer classes that override an encode method. Chat bakes take the gigatoken path through the map; at commit 981fcdbf a 20k-row UltraChat bake matched the base digests and took 12.1 s against 14.3 s (about 1.18x, not a kit row), and we did not re-measure it at the final commit.
 - The windowed decode covers flat string columns. A nested or non-string column, a smaller one, or a page layout it does not recognize reads on pyarrow's single thread per column chunk as before.
 - The gigatoken process needs a Python that can spawn a child and a text column read from one Arrow file (a local Parquet file is). Elsewhere the encoder is built in the main process, as at 16.46x.
 - The first launch in a fresh container can be slower where the gigatoken process is spawned, as its interpreter reads its libraries from a cold disk. The audited path spawns none; the kit's discarded warm-up launch took 1.16 times the measured median in the latest run (0.98–1.17 in the ones before).
-- The GIL-releasing build is a prebuilt Linux x86-64 extension for gigatoken 0.9.0, linked in the Halo image (glibc 2.39). Another gigatoken version, platform or an extension that does not load builds on the calling thread with the installed gigatoken, as at 44.98x.
+- Gemma 4's audit has no rank file (it is not a byte-level BPE: it merges text whose spaces are replaced by `▁`, with byte fallback for characters outside its vocabulary, which a tiktoken rank file of byte strings and gigatoken's byte-level pretokenizer schemes cannot express (its special tokens also sit inside the vocabulary, from id 0)). gigatoken builds the encoder from `tokenizer.json` in the main process, holding the GIL, after the snapshot is hashed and before the sample load, so that build sits on the clock's path, and the encode runs through the installed gigatoken without the rebuilt extension's encode-side passes.
+- The rebuilt extension, used here for the page decode, is a prebuilt Linux x86-64 extension for gigatoken 0.9.0, linked in the Halo image (glibc 2.39). Another gigatoken version, platform or an extension that does not load decodes the column in windows with pyarrow's reader.
+- The tokenizer is Google's (model card licence: Apache-2.0, with the Gemma 4 terms it links); we ship no file derived from it, only its sha256 entry in halo/model_loading/audited_tokenizers.json.
 - Modal doesn't expose the CPU model, so the hardware is described as the container we requested.
