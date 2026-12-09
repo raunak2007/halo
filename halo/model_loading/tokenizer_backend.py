@@ -393,9 +393,9 @@ def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: Modul
 
 
 def _builds_json_backend(extension: ModuleType | None) -> bool:
-    """Whether ``extension`` is a patched build that loads a tokenizer.json with the GIL released and encodes a
-    SentencePiece model on per-thread states with a Rust EOS pass, as gigatoken 0.9.0's own extension does not: its
-    SentencePieceTokenizer has ``_encode_offsets_with_eos``."""
+    """Whether ``extension`` is a patched build that loads a tokenizer.json with the GIL released, encodes a
+    SentencePiece model on per-thread states and takes a Rust EOS pass for it and for a byte-level BPE, as gigatoken
+    0.9.0's own extension does not: its SentencePieceTokenizer has ``_encode_offsets_with_eos``."""
     return hasattr(extension, "load_hf_json") and hasattr(
         getattr(extension, "SentencePieceTokenizer", None), "_encode_offsets_with_eos"
     )

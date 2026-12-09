@@ -30,7 +30,7 @@ from halo.model_loading import deferred_tokenizer as dt
 from halo.model_loading import early_text_encode, glibc_heap
 from halo.model_loading import patched_gigatoken as pg
 from halo.model_loading import tokenizer_backend as tb
-from tests.common.models import GEMMA4_26B_A4B, QWEN3_0_6B
+from tests.common.models import GEMMA4_26B_A4B, INKLING2_SMALL, QWEN3_0_6B
 from tests.common.tokenizers import skip_uncached
 
 pytestmark = pytest.mark.skipif(tb.gigatoken is None, reason="the gigatoken extra is not installed")
@@ -422,6 +422,47 @@ def test_a_thread_built_encoder_off_the_audit_leaves_the_bake_to_the_loaded_toke
     assert deferred._loaded is not None
     expected = tokenize_dataset(dataset, AutoTokenizer.from_pretrained(snapshot), _config(snapshot), "train")
     assert rows["input_ids"] == expected["input_ids"]
+
+
+@pytest.fixture(scope="module")
+def inkling2_snapshot(tmp_path_factory):
+    """A local copy of Inkling 2 Small's tokenizer files: a byte-level BPE whose merges are not in rank order and
+    which looks a whole word up before merging (``ignore_merges``), so it has no rank file."""
+    root = tmp_path_factory.mktemp("inkling2")
+    for name in ("tokenizer.json", "tokenizer_config.json", "config.json", "chat_template.jinja"):
+        cached = try_to_load_from_cache(INKLING2_SMALL, name)
+        if isinstance(cached, str):
+            shutil.copy(cached, root / name)
+    if not (root / "tokenizer.json").exists():
+        skip_uncached(INKLING2_SMALL, "tokenizer")
+    return root
+
+
+@needs_patched_extension
+def test_a_rank_less_byte_level_audit_builds_on_a_thread_and_its_rust_eos_pass_bakes_the_loaded_tokenizers_rows(
+    inkling2_snapshot, tmp_path, monkeypatch
+):
+    tokenizer = AutoTokenizer.from_pretrained(inkling2_snapshot)
+    audit = tmp_path / "audited_tokenizers.json"
+    audit.write_text(
+        json.dumps(dt.record_audited_tokenizer(tokenizer, inkling2_snapshot, tb._equivalence_probes(tokenizer)))
+    )
+    monkeypatch.setattr(dt, "AUDITED_TOKENIZERS_FILE", audit)
+    audited = dt.find_audited_tokenizer(inkling2_snapshot)
+    assert audited is not None and audited.ranks is None
+    assert tb.audited_gigatoken_builds_on_a_thread(audited)
+    native = tb.start_audited_gigatoken(str(inkling2_snapshot), audited).result()
+    assert isinstance(native, pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION).BPETokenizer)
+    rng = np.random.default_rng(0)
+    # Words the vocabulary holds whole but its merges do not build, so they encode right only through ignore_merges.
+    # Each starts its line, as only a word with no leading space takes the lookup.
+    words = np.array(["Klebsiella", "chffff", "VBORw", "AAAANSUh", " gibbs", "δέλτα", "🚀", "", "fox."])
+    texts = [text for text in TEXTS if text] + ["\n".join(rng.choice(words, size=n)) for n in (600_000, 3)]
+    texts.append(f"before {tokenizer.eos_token} after")
+    eos_id = tokenizer.eos_token_id
+    rows = tb.audited_gigatoken_encoder(tokenizer, native).encode_strings_with_eos(pa.array(texts), eos_id, 4)
+    assert rows.num_chunks == 4
+    assert rows.to_pylist() == [ids + [eos_id] for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
 
 
 @needs_patched_extension
