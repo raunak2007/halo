@@ -1,4 +1,4 @@
-# Muse Glimmer 30B writes correct SQL for <mean>% of questions on unseen Spider databases, up from <base-p>%
+# Muse Glimmer 30B writes correct SQL for <mean>% of questions on unseen Spider databases, up from 70.79%
 
 Team lead: @raunak2007
 Track: ft-meta (meta-models/Muse-Glimmer-30B)
@@ -10,7 +10,7 @@ Training data: https://huggingface.co/datasets/raunak2007/muse-glimmer-30b-spide
 
 Muse Glimmer is Meta's 30B model for agents that run on local hardware, and querying a database is one of the most
 common things an agent does. Out of the box, at low reasoning strength, Glimmer writes a query for every Spider dev
-question, and <base-p>% of those queries return the right rows. We trained a LoRA adapter for it with Halo on Spider
+question, and 70.79% of those queries return the right rows. We trained a LoRA adapter for it with Halo on Spider
 train, and measured it only on databases that never appear in training. It now gets <mean>% right, still with a query
 for every question, so the gain is in the SQL itself.
 
@@ -48,7 +48,7 @@ for every question, so the gain is in the SQL itself.
 
 | Eval set | Questions | Base | Tuned (seeds 0 / 1 / 2) | Mean | Δ |
 |---|---|---|---|---|---|
-| Spider dev, unseen databases | 1,034 | <base-p> | 79.98 / <seed1> / <seed2> | **<mean>** | **+<delta>** |
+| Spider dev, unseen databases | 1,034 | 70.79 | 79.98 / <seed1> / <seed2> | **<mean>** | **+<delta>** |
 
 - Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
   differ only in the seed.
@@ -56,7 +56,7 @@ for every question, so the gain is in the SQL itself.
 
   | Seed | Δ, 95% bootstrap CI, questions fixed / broken |
   |---|---|
-  | 0 | <s0 paired> |
+  | 0 | +9.19, [+6.58, +11.80], 151 / 56 |
   | 1 | <s1 paired> |
   | 2 | <s2 paired> |
 
@@ -114,5 +114,6 @@ prints the execution accuracy on its last line.
     $9 a run.
   - Total: <GPU-hours> GPU-hours, <$> of credits.
   - Images: training ran on `halo:blackwell-1.3.0`, and every eval reported here on `halo:vllm-0.32.0-1.3.0`. A first
-    base eval on the moving `halo:vllm-0.32.0` tag, which has since been rebuilt past 1.3.0, scored 71.57. We don't
-    use it, so base and tuned models are compared on one pinned image.
+    base eval on the moving `halo:vllm-0.32.0` tag, which has since been rebuilt past 1.3.0, scored 71.57 and disagrees
+    with the pinned base on 20 of the 1,034 questions. We don't use it, so base and tuned models are compared on one
+    pinned image.
