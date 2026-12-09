@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
 --- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-08 04:20:48
++++ ./Cargo.lock	2026-12-08 19:08:56
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -11,7 +11,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
 --- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-08 04:20:48
++++ ./Cargo.toml	2026-12-08 19:08:56
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -22,7 +22,7 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
 --- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-08 04:20:48
++++ ./pyproject.toml	2026-12-08 19:08:56
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -43,7 +43,7 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 --- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-08 04:20:48
++++ ./src/batch.rs	2026-12-08 19:08:56
 @@ -612,6 +612,198 @@
      }
  }
@@ -245,7 +245,7 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
 diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
 --- ../gigatoken-0.9.0/src/bpe/mod.rs	2006-07-23 21:21:28
-+++ ./src/bpe/mod.rs	2026-12-08 04:20:48
++++ ./src/bpe/mod.rs	2026-12-08 19:08:56
 @@ -159,6 +159,37 @@
          byte_remapping: Option<&ByteRemapping>,
          vocab_len: usize,
@@ -318,7 +318,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
              }
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
 --- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-08 04:20:48
++++ ./src/bpe/pretoken_cache.rs	2026-12-08 19:08:56
 @@ -344,6 +344,38 @@
          self.len
      }
@@ -360,7 +360,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
      }
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 --- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-08 04:20:48
++++ ./src/bpe/tiktoken.rs	2026-12-08 19:11:41
 @@ -319,6 +319,22 @@
              &mut token_arena,
              0,
@@ -695,9 +695,96 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // The vocab seed above holds the plain seed encoding of every short
          // byte string (merge result, or own ID under `ignore_merges`);
          // re-apply the added-token `[id]` overwrites so the fork's cache
+@@ -862,6 +1115,32 @@
+         self.set_added_tokens(added);
+     }
+ 
++    /// Halo patch: [`Self::add_special_token`] for many tokens, in order. The vocabulary takes each token as that
++    /// method does, and the added-token automaton and its cache overwrites are rebuilt once, where one call per token
++    /// rebuilds them over every token added so far (quadratic in the count: 2,048 tokens took over a second). The
++    /// state is the same: each `set_added_tokens` undoes the previous set's overwrites before applying its own, and
++    /// the sets only grow.
++    pub fn add_special_tokens(&mut self, tokens: Vec<(Vec<u8>, TokenId)>) {
++        if tokens.is_empty() {
++            return;
++        }
++        let mut added = self.added_tokens.clone();
++        let vocab = Arc::make_mut(&mut self.vocab);
++        let vocab_inv = Arc::make_mut(&mut self.vocab_inv);
++        for (content, id) in tokens {
++            let idx = id.0 as usize;
++            if idx >= vocab.len() {
++                vocab.resize(idx + 1, Arc::from(Vec::new().as_slice()));
++            }
++            if vocab[idx].is_empty() {
++                vocab[idx] = content.clone().into();
++                vocab_inv.insert(vocab[idx].clone(), id);
++            }
++            added.push(AddedTokenDef { content: content.into(), id, lstrip: false, rstrip: false });
++        }
++        self.set_added_tokens(added);
++    }
++
+     /// Size of the vocabulary: one greater than the largest token ID,
+     /// including added tokens (IDs with no assigned content count too).
+     pub fn vocab_size(&self) -> usize {
+@@ -1462,6 +1741,53 @@
+     /// overwrites). Regression test for the three-way disagreement where
+     /// the parent kept the stale seed entry (old ID) while a fork's
+     /// descending reseed picked the new ID.
++    /// Halo patch: `add_special_tokens` leaves the state `add_special_token` called once per token does, for many
++    /// tokens (some overlapping, one duplicating a vocab entry) and in a fork, and adds 2,048 in well under the
++    /// per-token loop's quadratic time.
++    #[test]
++    fn add_special_tokens_matches_per_token_loop() {
++        let build = || {
++            let mut merges: HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher> =
++                HashMap::with_hasher(rustc_hash::FxBuildHasher {});
++            merges.insert((TokenId(104), TokenId(105)), TokenId(256)); // "hi"
++            let mut vocab: Vec<Vec<u8>> = (0..=255u32).map(|b| vec![b as u8]).collect();
++            vocab.push(b"hi".to_vec());
++            Tokenizer::new(merges, vocab, None)
++        };
++        let mut specials: Vec<(Vec<u8>, TokenId)> = (0..300u32)
++            .map(|i| (format!("<|reserved_{i}|>").into_bytes(), TokenId(1000 + i)))
++            .collect();
++        specials.push((b"<|reserved_1".to_vec(), TokenId(1300))); // a prefix of others
++        specials.push((b"hi".to_vec(), TokenId(1301))); // duplicates vocab id 256
++        let mut looped = build();
++        for (content, id) in specials.clone() {
++            looped.add_special_token(content, id);
++        }
++        let mut batched = build();
++        batched.add_special_tokens(specials.clone());
++        assert_eq!(looped.vocab, batched.vocab);
++        assert_eq!(looped.vocab_inv, batched.vocab_inv);
++        assert_eq!(looped.added_tokens.len(), batched.added_tokens.len());
++        let encode = |t: &mut Tokenizer, input: &[u8]| -> Vec<TokenId> {
++            let mut out = Vec::new();
++            t.encode_with_added_tokens(input, |tokens| out.extend_from_slice(tokens));
++            out
++        };
++        let text: &[u8] = b"hi there<|reserved_12|>x<|reserved_1 hi<|reserved_299|><|reserved_300|>hi";
++        let want = encode(&mut looped, text);
++        assert!(want.contains(&TokenId(1012)) && want.contains(&TokenId(1299)) && want.contains(&TokenId(1301)));
++        assert_eq!(encode(&mut batched, text), want);
++        assert_eq!(encode(&mut batched.fork(), text), want);
++
++        let many: Vec<(Vec<u8>, TokenId)> = (0..2048u32)
++            .map(|i| (format!("<|reserved_special_token_{i}|>").into_bytes(), TokenId(1000 + i)))
++            .collect();
++        let start = std::time::Instant::now();
++        build().add_special_tokens(many);
++        let elapsed = start.elapsed();
++        assert!(elapsed < std::time::Duration::from_millis(250), "2,048 specials took {elapsed:?}");
++    }
++
+     #[test]
+     fn add_special_token_duplicate_content_agrees_across_forks() {
+         let encode = |t: &mut Tokenizer, input: &[u8]| -> Vec<TokenId> {
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-08 04:20:48
++++ ./src/lib.rs	2026-12-08 19:08:56
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -898,7 +985,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
 --- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 04:20:48
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 19:09:24
 @@ -63,8 +63,143 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -1045,9 +1132,28 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      tokenizer.set_pretokenizer_type(pretokenizer);
      let config_path = config_path.as_ref();
      let config: TokenizerConfigJson = sonic_rs::from_slice(
+@@ -72,6 +207,8 @@
+             .with_context(|| format!("Failed to read {}", config_path.display()))?,
+     )
+     .map_err(|e| eyre::eyre!("Failed to parse {}: {e}", config_path.display()))?;
++    // Halo patch: checked first, then added in one call, which rebuilds the added-token automaton once.
++    let mut specials = Vec::with_capacity(config.added_tokens_decoder.len());
+     for (id, token) in &config.added_tokens_decoder {
+         let id = id.parse::<u32>().with_context(|| {
+             format!("added_tokens_decoder id {id:?} in {}", config_path.display())
+@@ -81,7 +218,8 @@
+             "added token {:?} (id {id}) overlaps the {n_ranks} mergeable ranks",
+             token.content
+         );
+-        tokenizer.add_special_token(token.content.clone().into_bytes(), id.into());
++        specials.push((token.content.clone().into_bytes(), id.into()));
+     }
++    tokenizer.add_special_tokens(specials);
+     Ok(tokenizer)
+ }
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 --- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-08 04:20:48
++++ ./src/parquet_pages.rs	2026-12-08 19:08:56
 @@ -0,0 +1,500 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
