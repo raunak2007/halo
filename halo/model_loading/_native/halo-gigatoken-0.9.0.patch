@@ -1,6 +1,6 @@
 diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
---- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
-+++ ./Cargo.lock	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/Cargo.lock	2026-12-08 19:45:00
++++ ./Cargo.lock	2026-12-08 19:29:31
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -10,8 +10,8 @@ diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "spm_precompiled",
   "tempfile",
 diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
---- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
-+++ ./Cargo.toml	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/Cargo.toml	2026-12-08 19:45:00
++++ ./Cargo.toml	2026-12-08 19:29:31
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -21,8 +21,8 @@ diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
  parquet = { version = "59.1.0", default-features = false, features = [
      "arrow",
 diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
---- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
-+++ ./pyproject.toml	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/pyproject.toml	2026-12-08 19:45:00
++++ ./pyproject.toml	2026-12-08 19:29:31
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -42,8 +42,8 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
---- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/src/batch.rs	2026-12-08 19:45:00
++++ ./src/batch.rs	2026-12-08 19:39:50
 @@ -612,6 +612,198 @@
      }
  }
@@ -243,9 +243,264 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// Merge per-chunk outputs into one flat id buffer and per-document row
  /// counts. The flat gather copies chunk buffers in parallel into a single
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
+@@ -861,6 +1053,100 @@
+     chunks
+ }
+ 
++/// Halo patch: one SentencePiece encode state (pretoken cache and scratch) per rayon thread, kept across chunks
++/// and calls, as [`WorkerPool`] keeps byte-level workers. A fresh state per chunk zeroes a 24 MiB front cache and
++/// re-runs the ranked merge for every hot unit of every chunk. A pool belongs to one model: it is built with the
++/// pyclass that owns the model, and the model is never mutated after.
++pub struct SpStatePool {
++    slots: OnceLock<Vec<Mutex<Option<bpe::sentencepiece::EncodeState>>>>,
++}
++
++impl Default for SpStatePool {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl SpStatePool {
++    pub fn new() -> Self {
++        Self { slots: OnceLock::new() }
++    }
++
++    /// Run `f` on an encoder over a pooled state of `model`'s, as [`WorkerPool::with_worker`] hands out workers:
++    /// one slot per rayon thread, so a free slot always exists for rayon tasks.
++    fn with_encoder<R>(
++        &self,
++        model: &bpe::SentencePieceBPE,
++        f: impl FnOnce(&mut bpe::sentencepiece::Encoder<'_>) -> R,
++    ) -> R {
++        let slots = self
++            .slots
++            .get_or_init(|| (0..rayon::current_num_threads()).map(|_| Mutex::new(None)).collect());
++        loop {
++            for slot in slots {
++                let mut guard = match slot.try_lock() {
++                    Ok(guard) => guard,
++                    // A panic mid-encode may leave the cache inconsistent: start that slot afresh.
++                    Err(TryLockError::Poisoned(poisoned)) => {
++                        let mut guard = poisoned.into_inner();
++                        *guard = None;
++                        guard
++                    }
++                    Err(TryLockError::WouldBlock) => continue,
++                };
++                let mut encoder = model.encoder_with_state(guard.take().unwrap_or_default());
++                let out = f(&mut encoder);
++                *guard = Some(encoder.into_state());
++                return out;
++            }
++            std::thread::yield_now();
++        }
++    }
++}
++
++/// Encode one SentencePiece chunk with `encoder`.
++fn sp_encode_chunk(encoder: &mut bpe::sentencepiece::Encoder<'_>, chunk: &SpChunk) -> ChunkTokens {
++    // Reserve the output once from a bytes-per-token estimate on the
++    // low side of natural language, with huge pages before the encode's
++    // stores fault it in — as in `encode_chunk`.
++    let byte_len = match chunk {
++        SpChunk::Docs(group) => group.iter().map(|t| t.len()).sum::<usize>(),
++        SpChunk::Fragment { text, .. } => text.len(),
++    };
++    let mut ids: Vec<u32> = Vec::with_capacity(byte_len / 4 + 16);
++    madvise_hugepage(ids.as_mut_ptr() as *mut u8, ids.capacity() * 4);
++    let mut lens: Vec<i64> = Vec::new();
++    let mut continues = false;
++    match chunk {
++        SpChunk::Docs(group) => {
++            for text in group {
++                sp_encode_into(encoder, text, &mut ids, &mut lens);
++            }
++        }
++        SpChunk::Fragment { text, first } => {
++            sp_encode_fragment_into(encoder, text, *first, &mut ids, &mut lens);
++            continues = !*first;
++        }
++    }
++    ChunkTokens {
++        ids,
++        lens,
++        continues,
++    }
++}
++
++/// Each chunk's tokens: with `pool`, on its pooled states; without, with a fresh Encoder per chunk.
++fn sp_encode_chunk_outs(
++    tokenizer: &bpe::SentencePieceBPE,
++    chunks: &[SpChunk],
++    pool: Option<&SpStatePool>,
++) -> Vec<ChunkTokens> {
++    map_maybe_par(chunks, |chunk| match pool {
++        Some(pool) => pool.with_encoder(tokenizer, |encoder| sp_encode_chunk(encoder, chunk)),
++        None => sp_encode_chunk(&mut tokenizer.encoder(), chunk),
++    })
++}
++
+ /// Encode SentencePiece chunks with a per-chunk Encoder and gather them into
+ /// one flat id buffer plus per-document row counts (`row_counts` merges a
+ /// continuation fragment's first row into the previous document's row).
+@@ -868,37 +1154,7 @@
+     tokenizer: &bpe::SentencePieceBPE,
+     chunks: &[SpChunk],
+ ) -> (Vec<u32>, Vec<i64>) {
+-    let outs = map_maybe_par(chunks, |chunk| {
+-        // Reserve the output once from a bytes-per-token estimate on the
+-        // low side of natural language, with huge pages before the encode's
+-        // stores fault it in — as in `encode_chunk`.
+-        let byte_len = match chunk {
+-            SpChunk::Docs(group) => group.iter().map(|t| t.len()).sum::<usize>(),
+-            SpChunk::Fragment { text, .. } => text.len(),
+-        };
+-        let mut ids: Vec<u32> = Vec::with_capacity(byte_len / 4 + 16);
+-        madvise_hugepage(ids.as_mut_ptr() as *mut u8, ids.capacity() * 4);
+-        let mut encoder = tokenizer.encoder();
+-        let mut lens: Vec<i64> = Vec::new();
+-        let mut continues = false;
+-        match chunk {
+-            SpChunk::Docs(group) => {
+-                for text in group {
+-                    sp_encode_into(&mut encoder, text, &mut ids, &mut lens);
+-                }
+-            }
+-            SpChunk::Fragment { text, first } => {
+-                sp_encode_fragment_into(&mut encoder, text, *first, &mut ids, &mut lens);
+-                continues = !*first;
+-            }
+-        }
+-        ChunkTokens {
+-            ids,
+-            lens,
+-            continues,
+-        }
+-    });
+-    assemble_ragged(outs)
++    assemble_ragged(sp_encode_chunk_outs(tokenizer, chunks, None))
+ }
+ 
+ /// SentencePiece analog of `encode_docs_ragged`: group whole documents into
+@@ -914,6 +1170,36 @@
+     sp_encode_chunks(tokenizer, &chunks)
+ }
+ 
++/// Halo patch: [`sp_encode_docs_ragged`] on `pool`'s states, which keep their caches across chunks and calls.
++/// Token-identical: a unit's tokens do not depend on what the cache held.
++pub fn sp_encode_docs_ragged_pooled(
++    pool: &SpStatePool,
++    tokenizer: &bpe::SentencePieceBPE,
++    texts: &[&str],
++) -> (Vec<u32>, Vec<i64>) {
++    let total: usize = texts.iter().map(|t| t.len()).sum();
++    let chunks = sp_build_chunks(tokenizer, texts, chunk_target_bytes(total));
++    assemble_ragged(sp_encode_chunk_outs(tokenizer, &chunks, Some(pool)))
++}
++
++/// Halo patch: the SentencePiece analog of [`encode_docs_with_eos_i64`]: each document's ids followed by `eos`,
++/// as one int64 buffer, with the int32 row offsets of that list array; `None` if those offsets would not fit in
++/// int32. The ids are those [`sp_encode_docs_ragged`] gives.
++pub(crate) fn sp_encode_docs_with_eos_i64(
++    pool: &SpStatePool,
++    tokenizer: &bpe::SentencePieceBPE,
++    texts: &[&str],
++    eos: i64,
++) -> Option<(Vec<i64>, Vec<i32>)> {
++    let total: usize = texts.iter().map(|t| t.len()).sum();
++    let chunks = sp_build_chunks(tokenizer, texts, chunk_target_bytes(total));
++    // Whether chunk i's last row is continued by chunk i + 1, so it takes no EOS of its own.
++    let continued: Vec<bool> = (0..chunks.len())
++        .map(|i| matches!(chunks.get(i + 1), Some(SpChunk::Fragment { first: false, .. })))
++        .collect();
++    widen_with_eos(sp_encode_chunk_outs(tokenizer, &chunks, Some(pool)), &continued, eos)
++}
++
+ /// Sequential `sp_encode_docs_ragged`: one Encoder (so one pretoken cache)
+ /// over all documents, on the calling thread, never touching rayon. Token-
+ /// and order-identical to the parallel path, which encodes the same
+@@ -1341,6 +1627,77 @@
+             assert_eq!(lens, lens_ref, "{prepend:?}: lens mismatch");
+             assert_ids_match(&format!("{prepend:?}"), &ids, &ids_ref);
+         }
++    }
++
++    /// Halo patch: the pooled SentencePiece encode and its EOS pass give the serial encode's ids, on a first call
++    /// and on a second call over states the first left warm, with a document split into fragments across chunks
++    /// (one EOS for it, after its last fragment) and an empty document (an EOS alone).
++    #[test]
++    fn sp_pooled_and_eos_match_serial() {
++        use crate::load_tokenizer::hf::load_hf_slice;
++        let mut vocab: Vec<String> = (0u16..=255).map(|b| format!("\"<0x{b:02X}>\": {b}")).collect();
++        let mut next = 256u32;
++        let mut merges: Vec<String> = Vec::new();
++        for piece in ["\u{2581}", "a", "b", "c", "d", "e"] {
++            vocab.push(format!("\"{piece}\": {next}"));
++            next += 1;
++        }
++        for (l, r) in [("\u{2581}", "a"), ("b", "c"), ("\u{2581}a", "bc"), ("d", "e")] {
++            vocab.push(format!("\"{l}{r}\": {next}"));
++            merges.push(format!("[\"{l}\", \"{r}\"]"));
++            next += 1;
++        }
++        let json = format!(
++            "{{\"added_tokens\": [{{\"id\": {next}, \"content\": \"<s>\", \"lstrip\": false, \"rstrip\": false, \
++              \"normalized\": false, \"special\": true}}], \"normalizer\": null, \
++              \"pre_tokenizer\": {{\"type\": \"Metaspace\", \"replacement\": \"\u{2581}\", \
++                \"prepend_scheme\": \"always\", \"split\": true}}, \
++              \"model\": {{\"type\": \"BPE\", \"byte_fallback\": true, \"vocab\": {{{}}}, \"merges\": [{}]}}}}",
++            vocab.join(", "),
++            merges.join(", "),
++        );
++        let tok = match load_hf_slice(json.as_bytes()).unwrap() {
++            crate::load_tokenizer::hf::HfTokenizer::SentencePiece(tok) => tok,
++            _ => panic!("synthetic model should load as SentencePiece"),
++        };
++        assert!(tok.supports_fragment_split());
++        let block = "abc de <s>abcde  ab\u{e9}c xyz <s> dede bc\n";
++        let mut big = String::new();
++        while big.len() < (24 << 20) {
++            big.push_str(block);
++        }
++        let texts: Vec<&str> = vec![block, &big, "", "de <s>", block];
++        let (ids_ref, lens_ref) = sp_encode_docs_ragged_serial(&tok, &texts);
++        let total: usize = texts.iter().map(|t| t.len()).sum();
++        let chunks = sp_build_chunks(&tok, &texts, chunk_target_bytes(total));
++        assert!(
++            chunks.iter().filter(|c| matches!(c, SpChunk::Fragment { first: false, .. })).count() > 0,
++            "the big document should split into fragments"
++        );
++
++        let pool = SpStatePool::new();
++        let eos = -7i64;
++        let mut want: Vec<i64> = Vec::new();
++        let mut want_offsets: Vec<i32> = vec![0];
++        let mut at = 0usize;
++        for &len in &lens_ref {
++            want.extend(ids_ref[at..at + len as usize].iter().map(|&id| id as i64));
++            want.push(eos);
++            at += len as usize;
++            want_offsets.push(want.len() as i32);
++        }
++        for round in ["cold", "warm"] {
++            let (ids, lens) = sp_encode_docs_ragged_pooled(&pool, &tok, &texts);
++            assert_eq!(lens, lens_ref, "{round}: lens");
++            assert_ids_match(&format!("pooled {round}"), &ids, &ids_ref);
++            let (values, offsets) = sp_encode_docs_with_eos_i64(&pool, &tok, &texts, eos).unwrap();
++            assert_eq!(offsets, want_offsets, "{round}: row offsets");
++            assert!(values == want, "{round}: ids with EOS differ");
++        }
++        assert!(
++            pool.slots.get().unwrap().iter().any(|slot| slot.lock().unwrap().is_some()),
++            "the pool should keep its states"
++        );
+     }
+ 
+     /// SentencePiece parallel-vs-serial on REAL text: ~290 MB of OWT
 diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
---- ../gigatoken-0.9.0/src/bpe/mod.rs	2006-07-23 21:21:28
-+++ ./src/bpe/mod.rs	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/src/bpe/mod.rs	2026-12-08 19:45:00
++++ ./src/bpe/mod.rs	2026-12-08 19:29:31
 @@ -159,6 +159,37 @@
          byte_remapping: Option<&ByteRemapping>,
          vocab_len: usize,
@@ -317,8 +572,8 @@ diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
                  dense[((a.0 as usize) << dense_log2) | b.0 as usize] = m.0;
              }
 diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
---- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
-+++ ./src/bpe/pretoken_cache.rs	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2026-12-08 19:45:00
++++ ./src/bpe/pretoken_cache.rs	2026-12-08 19:29:31
 @@ -344,6 +344,38 @@
          self.len
      }
@@ -358,9 +613,37 @@ diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.r
      pub(crate) fn capacity(&self) -> usize {
          self.slots.cap
      }
+diff -ru ../gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiece.rs
+--- ../gigatoken-0.9.0/src/bpe/sentencepiece.rs	2026-12-08 19:29:32
++++ ./src/bpe/sentencepiece.rs	2026-12-08 19:33:06
+@@ -768,6 +768,12 @@
+         }
+     }
+ 
++    /// Halo patch: an encoder over a state already used with this model (its pretoken cache kept), for a worker
++    /// that encodes chunk after chunk; [`Encoder::into_state`] gives the state back.
++    pub fn encoder_with_state(&self, state: EncodeState) -> Encoder<'_> {
++        Encoder { model: self, state }
++    }
++
+     /// Size of the vocabulary: one greater than the largest token ID,
+     /// including added tokens (IDs with no assigned content count too).
+     pub fn vocab_size(&self) -> usize {
+@@ -941,6 +947,11 @@
+ }
+ 
+ impl<'a> Encoder<'a> {
++    /// Halo patch: the state (pretoken cache and scratch), for the worker's next chunk.
++    pub fn into_state(self) -> EncodeState {
++        self.state
++    }
++
+     /// Encode raw (un-normalized) text with added-token splitting.
+     pub fn encode_raw(&mut self, input: &str) -> Vec<TokenId> {
+         let mut result = Vec::new();
 diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
---- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/bpe/tiktoken.rs	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2026-12-08 19:45:00
++++ ./src/bpe/tiktoken.rs	2026-12-08 19:33:48
 @@ -319,6 +319,22 @@
              &mut token_arena,
              0,
@@ -434,7 +717,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
                  let (val, ext) = Self::pack_val(&buf[..n], token_arena);
                  cache.insert(key, h, val, ext);
              }
-@@ -617,6 +647,216 @@
+@@ -617,6 +647,218 @@
          Ok(Self::from_tables(merges, None, vocab, byte_remapping))
      }
  
@@ -598,8 +881,10 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 +    pub fn seed_exceptions(&self, n_ranks: usize) -> Vec<(u32, Vec<TokenId>)> {
 +        let mut out = Vec::new();
 +        let mut buf = [TokenId(0); SHORT_MERGE_MAX];
++        let specials = self.special_rank_ids(n_ranks);
 +        for (rank, bytes) in self.vocab.iter().enumerate().take(n_ranks) {
-+            if !(1..=15).contains(&bytes.len()) {
++            // A special's row is a hole in the rank file (see `rank_rows`): it seeds nothing there.
++            if !(1..=15).contains(&bytes.len()) || specials.contains(&(rank as u32)) {
 +                continue;
 +            }
 +            let n = Self::seed_symbols_any(
@@ -651,7 +936,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
      /// Create a new tokenizer sharing the same model data but with a
      /// freshly seeded cache (no encoded pretokens beyond the vocab seed).
      /// Useful for per-thread encoding in parallel.
-@@ -651,18 +891,31 @@
+@@ -651,18 +893,31 @@
              .next_power_of_two();
          let arena_cap = (expected_bytes / 256).min(1 << 24);
          let long_cap = (expected_bytes / 8192).min(1 << 20);
@@ -695,9 +980,127 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // The vocab seed above holds the plain seed encoding of every short
          // byte string (merge result, or own ID under `ignore_merges`);
          // re-apply the added-token `[id]` overwrites so the fork's cache
+@@ -862,6 +1117,63 @@
+         self.set_added_tokens(added);
+     }
+ 
++    /// Halo patch: [`Self::add_special_token`] for many tokens, in order. The vocabulary takes each token as that
++    /// method does, and the added-token automaton and its cache overwrites are rebuilt once, where one call per token
++    /// rebuilds them over every token added so far (quadratic in the count: 2,048 tokens took over a second). The
++    /// state is the same: each `set_added_tokens` undoes the previous set's overwrites before applying its own, and
++    /// the sets only grow.
++    pub fn add_special_tokens(&mut self, tokens: Vec<(Vec<u8>, TokenId)>) {
++        if tokens.is_empty() {
++            return;
++        }
++        let mut added = self.added_tokens.clone();
++        let vocab = Arc::make_mut(&mut self.vocab);
++        let vocab_inv = Arc::make_mut(&mut self.vocab_inv);
++        for (content, id) in tokens {
++            let idx = id.0 as usize;
++            if idx >= vocab.len() {
++                vocab.resize(idx + 1, Arc::from(Vec::new().as_slice()));
++            }
++            if vocab[idx].is_empty() {
++                vocab[idx] = content.clone().into();
++                vocab_inv.insert(vocab[idx].clone(), id);
++            }
++            added.push(AddedTokenDef { content: content.into(), id, lstrip: false, rstrip: false });
++        }
++        self.set_added_tokens(added);
++    }
++
++    /// Halo patch: the ids below `n_ranks` that added tokens hold. A rank file leaves such a row empty (a hole:
++    /// no bytes, no merge, no seed) and the added token fills it at load, for tokenizers that number their
++    /// specials among the ranks (Mistral's and Nemotron's 1,000 specials at ids 0-999).
++    pub fn special_rank_ids(&self, n_ranks: usize) -> rustc_hash::FxHashSet<u32> {
++        self.added_tokens.iter().map(|t| t.id.0).filter(|&id| (id as usize) < n_ranks).collect()
++    }
++
++    /// Halo patch: whether `id` is a row with no bytes, which only an added token may fill.
++    pub fn is_unassigned(&self, id: u32) -> bool {
++        self.vocab.get(id as usize).is_some_and(|bytes| bytes.is_empty())
++    }
++
++    /// Halo patch: the first `n_ranks` rows as a rank file holds them: each rank's bytes, and an empty row for
++    /// each special numbered among the ranks (see [`Self::special_rank_ids`]). Fails if any other row is empty.
++    pub fn rank_rows(&self, n_ranks: usize) -> Result<Vec<&[u8]>> {
++        eyre::ensure!(n_ranks <= self.vocab.len(), "{n_ranks} ranks but {} ids", self.vocab.len());
++        let specials = self.special_rank_ids(n_ranks);
++        self.vocab[..n_ranks]
++            .iter()
++            .enumerate()
++            .map(|(id, bytes)| {
++                if specials.contains(&(id as u32)) {
++                    Ok(&[][..])
++                } else {
++                    eyre::ensure!(!bytes.is_empty(), "rank {id} has no bytes and no added token");
++                    Ok(&bytes[..])
++                }
++            })
++            .collect()
++    }
++
+     /// Size of the vocabulary: one greater than the largest token ID,
+     /// including added tokens (IDs with no assigned content count too).
+     pub fn vocab_size(&self) -> usize {
+@@ -1462,6 +1774,53 @@
+     /// overwrites). Regression test for the three-way disagreement where
+     /// the parent kept the stale seed entry (old ID) while a fork's
+     /// descending reseed picked the new ID.
++    /// Halo patch: `add_special_tokens` leaves the state `add_special_token` called once per token does, for many
++    /// tokens (some overlapping, one duplicating a vocab entry) and in a fork, and adds 2,048 in well under the
++    /// per-token loop's quadratic time.
++    #[test]
++    fn add_special_tokens_matches_per_token_loop() {
++        let build = || {
++            let mut merges: HashMap<(TokenId, TokenId), TokenId, rustc_hash::FxBuildHasher> =
++                HashMap::with_hasher(rustc_hash::FxBuildHasher {});
++            merges.insert((TokenId(104), TokenId(105)), TokenId(256)); // "hi"
++            let mut vocab: Vec<Vec<u8>> = (0..=255u32).map(|b| vec![b as u8]).collect();
++            vocab.push(b"hi".to_vec());
++            Tokenizer::new(merges, vocab, None)
++        };
++        let mut specials: Vec<(Vec<u8>, TokenId)> = (0..300u32)
++            .map(|i| (format!("<|reserved_{i}|>").into_bytes(), TokenId(1000 + i)))
++            .collect();
++        specials.push((b"<|reserved_1".to_vec(), TokenId(1300))); // a prefix of others
++        specials.push((b"hi".to_vec(), TokenId(1301))); // duplicates vocab id 256
++        let mut looped = build();
++        for (content, id) in specials.clone() {
++            looped.add_special_token(content, id);
++        }
++        let mut batched = build();
++        batched.add_special_tokens(specials.clone());
++        assert_eq!(looped.vocab, batched.vocab);
++        assert_eq!(looped.vocab_inv, batched.vocab_inv);
++        assert_eq!(looped.added_tokens.len(), batched.added_tokens.len());
++        let encode = |t: &mut Tokenizer, input: &[u8]| -> Vec<TokenId> {
++            let mut out = Vec::new();
++            t.encode_with_added_tokens(input, |tokens| out.extend_from_slice(tokens));
++            out
++        };
++        let text: &[u8] = b"hi there<|reserved_12|>x<|reserved_1 hi<|reserved_299|><|reserved_300|>hi";
++        let want = encode(&mut looped, text);
++        assert!(want.contains(&TokenId(1012)) && want.contains(&TokenId(1299)) && want.contains(&TokenId(1301)));
++        assert_eq!(encode(&mut batched, text), want);
++        assert_eq!(encode(&mut batched.fork(), text), want);
++
++        let many: Vec<(Vec<u8>, TokenId)> = (0..2048u32)
++            .map(|i| (format!("<|reserved_special_token_{i}|>").into_bytes(), TokenId(1000 + i)))
++            .collect();
++        let start = std::time::Instant::now();
++        build().add_special_tokens(many);
++        let elapsed = start.elapsed();
++        assert!(elapsed < std::time::Duration::from_millis(250), "2,048 specials took {elapsed:?}");
++    }
++
+     #[test]
+     fn add_special_token_duplicate_content_agrees_across_forks() {
+         let encode = |t: &mut Tokenizer, input: &[u8]| -> Vec<TokenId> {
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
---- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/src/lib.rs	2026-12-08 19:45:00
++++ ./src/lib.rs	2026-12-08 19:47:13
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -706,6 +1109,17 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
  pub mod pretokenize;
  #[cfg(test)]
  pub(crate) mod test_hub;
+@@ -15,8 +16,8 @@
+ pub mod load_tokenizer;
+ 
+ use crate::batch::{
+-    encode_files_docs, encode_files_docs_serial, encode_into, sp_encode_docs_ragged_serial,
+-    sp_encode_files_docs, sp_encode_files_docs_serial,
++    SpStatePool, encode_files_docs, encode_files_docs_serial, encode_into, sp_encode_docs_ragged_pooled,
++    sp_encode_docs_ragged_serial, sp_encode_files_docs, sp_encode_files_docs_serial,
+ };
+ use crate::bindings::bridge::{
+     EncodeInput, encode_batch_pylist, encode_batch_ragged, extract_doc, extract_token_ids,
 @@ -76,6 +77,7 @@
      /// (e.g. the moonshotai Kimi line) — with the named pretokenizer scheme.
      #[staticmethod]
@@ -831,7 +1245,104 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      /// encode_batch returned as plain Python lists (one list of ints per
      /// document), assembled in Rust for callers that need lists — same
      /// inputs and `parallel` keyword as encode_batch, which would otherwise
-@@ -529,8 +626,55 @@
+@@ -268,6 +365,8 @@
+     /// Pretoken cache + scratch for single-document `encode`, persisting
+     /// across calls (parallel paths use per-worker states instead).
+     state: bpe::sentencepiece::EncodeState,
++    /// Halo patch: the parallel paths' per-thread states, kept across chunks and calls.
++    pool: SpStatePool,
+ }
+ 
+ impl SentencePieceTokenizer {
+@@ -294,7 +393,7 @@
+                     .map(|d| unsafe { std::str::from_utf8_unchecked(d) })
+                     .collect();
+                 if parallel {
+-                    sp_encode_docs_ragged(&self.tokenizer, &texts)
++                    sp_encode_docs_ragged_pooled(&self.pool, &self.tokenizer, &texts)
+                 } else {
+                     sp_encode_docs_ragged_serial(&self.tokenizer, &texts)
+                 }
+@@ -332,6 +431,7 @@
+         Ok(Self {
+             tokenizer: load_tokenizer::hf::load_hf_sentencepiece(&path)?,
+             state: bpe::sentencepiece::EncodeState::new(),
++            pool: SpStatePool::new(),
+         })
+     }
+ 
+@@ -351,6 +451,43 @@
+         })
+     }
+ 
++    /// Halo patch: BPETokenizer._encode_offsets_with_eos for the SentencePiece backend: the documents an Arrow
++    /// string array's buffers hold (`offsets`, n + 1 byte offsets into `data`), encoded in parallel on the pooled
++    /// states, each document's ids followed by `eos_id` as one int64 buffer, with the int32 row offsets of that
++    /// list array; None if those offsets would not fit in int32. Raises ValueError on bad offsets or a document
++    /// that is not UTF-8. The ids are those encode_batch gives for the same documents.
++    fn _encode_offsets_with_eos<'py>(
++        &self,
++        py: Python<'py>,
++        offsets: numpy::PyReadonlyArray1<'py, i64>,
++        data: numpy::PyReadonlyArray1<'py, u8>,
++        eos_id: i64,
++    ) -> PyResult<Option<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i32>>)>> {
++        use rayon::prelude::*;
++        let offsets = offsets.as_slice()?;
++        let data = data.as_slice()?;
++        if offsets.first().is_some_and(|&start| start < 0)
++            || offsets.windows(2).any(|w| w[0] > w[1])
++            || offsets.last().is_some_and(|&end| end as usize > data.len())
++        {
++            return Err(pyo3::exceptions::PyValueError::new_err("offsets out of order or past the data"));
++        }
++        let built = py.detach(|| {
++            let texts = offsets
++                .par_windows(2)
++                .map(|w| std::str::from_utf8(&data[w[0] as usize..w[1] as usize]))
++                .collect::<Result<Vec<&str>, _>>()?;
++            Ok::<_, std::str::Utf8Error>(crate::batch::sp_encode_docs_with_eos_i64(
++                &self.pool,
++                &self.tokenizer,
++                &texts,
++                eos_id,
++            ))
++        });
++        let built = built.map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("a document is not UTF-8: {e}")))?;
++        Ok(built.map(|(values, row_offsets)| (values.into_pyarray(py), row_offsets.into_pyarray(py))))
++    }
++
+     /// See BPETokenizer.encode_batch_list: the same lists-built-in-Rust
+     /// batch encode, for the SentencePiece backend.
+     #[pyo3(signature = (inputs, *, parallel = true))]
+@@ -488,7 +625,7 @@
+ /// Load a tokenizer from in-memory HuggingFace `tokenizer.json` contents
+ /// (str or bytes). Returns a SentencePieceTokenizer when the model uses
+ /// byte_fallback, a BPETokenizer otherwise — the same split as the two
+-/// classes' from_hf constructors.
++/// classes' from_hf constructors. Halo patch: built with the GIL released.
+ #[pyfunction]
+ fn load_hf_json(py: Python<'_>, data: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+     let backed_str;
+@@ -505,7 +642,8 @@
+             data.get_type()
+         )));
+     };
+-    match load_tokenizer::hf::load_hf_slice(bytes)? {
++    // Halo patch: built with the GIL released, so a build on a thread runs beside the caller's own work.
++    match py.detach(|| load_tokenizer::hf::load_hf_slice(bytes))? {
+         load_tokenizer::hf::HfTokenizer::Bpe(tokenizer) => Ok(Py::new(
+             py,
+             BPETokenizer {
+@@ -519,6 +657,7 @@
+             SentencePieceTokenizer {
+                 tokenizer,
+                 state: bpe::sentencepiece::EncodeState::new(),
++                pool: SpStatePool::new(),
+             },
+         )?
+         .into_any()),
+@@ -529,8 +668,55 @@
  // Module registration
  // ---------------------------------------------------------------------------
  
@@ -888,7 +1399,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add("SpecialTokenFound", py.get_type::<SpecialTokenFound>())?;
      m.add_function(wrap_pyfunction!(train_bpe, m)?)?;
      m.add_class::<FileSource>()?;
-@@ -547,6 +691,7 @@
+@@ -547,6 +733,7 @@
      m.add_function(wrap_pyfunction!(pretokenizer, m)?)?;
      m.add_function(wrap_pyfunction!(pretokenized_counts, m)?)?;
      m.add_function(wrap_pyfunction!(load_hf_json, m)?)?;
@@ -897,9 +1408,9 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::looks_like_repo_id, m)?)?;
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
 diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
---- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 04:20:48
-@@ -63,8 +63,143 @@
+--- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2026-12-08 19:45:00
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-08 19:39:21
+@@ -63,8 +63,140 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
      let rank_vocab = load_tiktoken_ranks(model_path)?;
@@ -949,11 +1460,8 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
 +/// and what the short-cache seed is, so [`load_tiktoken_tables_with_pairs`]
 +/// neither decodes base64 nor runs the merge over each short rank.
 +pub fn encoder_tables(tokenizer: &Tokenizer, n_ranks: usize) -> Result<Vec<u8>> {
-+    let entries: Vec<(u32, &[u8])> = tokenizer.vocab_entries().take(n_ranks).collect();
-+    ensure!(
-+        entries.len() == n_ranks && entries.iter().enumerate().all(|(i, (id, _))| *id as usize == i),
-+        "the first {n_ranks} ids are not all ranks"
-+    );
++    // Halo patch: a special numbered among the ranks is written as an empty row, as the rank file holds it.
++    let rows = tokenizer.rank_rows(n_ranks)?;
 +    let exceptions = tokenizer.seed_exceptions(n_ranks);
 +    let mut out = Vec::new();
 +    out.extend_from_slice(TABLES_MAGIC);
@@ -961,11 +1469,11 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
 +    out.extend_from_slice(&(exceptions.len() as u32).to_le_bytes());
 +    let mut offset = 0u32;
 +    out.extend_from_slice(&offset.to_le_bytes());
-+    for (_, bytes) in &entries {
++    for bytes in &rows {
 +        offset += bytes.len() as u32;
 +        out.extend_from_slice(&offset.to_le_bytes());
 +    }
-+    for (_, bytes) in &entries {
++    for bytes in &rows {
 +        out.extend_from_slice(bytes);
 +    }
 +    for (rank, symbols) in &exceptions {
@@ -1045,9 +1553,123 @@ diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/
      tokenizer.set_pretokenizer_type(pretokenizer);
      let config_path = config_path.as_ref();
      let config: TokenizerConfigJson = sonic_rs::from_slice(
+@@ -72,16 +204,110 @@
+             .with_context(|| format!("Failed to read {}", config_path.display()))?,
+     )
+     .map_err(|e| eyre::eyre!("Failed to parse {}: {e}", config_path.display()))?;
++    // Halo patch: checked first, then added in one call, which rebuilds the added-token automaton once.
++    let mut specials = Vec::with_capacity(config.added_tokens_decoder.len());
+     for (id, token) in &config.added_tokens_decoder {
+         let id = id.parse::<u32>().with_context(|| {
+             format!("added_tokens_decoder id {id:?} in {}", config_path.display())
+         })?;
++        // Halo patch: an added token may take a rank's id only where the rank file leaves that row empty.
+         ensure!(
+-            id >= n_ranks,
+-            "added token {:?} (id {id}) overlaps the {n_ranks} mergeable ranks",
++            id >= n_ranks || tokenizer.is_unassigned(id),
++            "added token {:?} (id {id}) overlaps the {n_ranks} mergeable ranks at a row that is not empty",
+             token.content
+         );
+-        tokenizer.add_special_token(token.content.clone().into_bytes(), id.into());
++        specials.push((token.content.clone().into_bytes(), id.into()));
+     }
++    tokenizer.add_special_tokens(specials);
++    // Every empty row must have been an added token's: an id left with no bytes could never be encoded or decoded.
++    if let Some(id) = (0..n_ranks).find(|&id| tokenizer.is_unassigned(id)) {
++        eyre::bail!("rank {id} has no bytes and {} gives it no added token", config_path.display());
++    }
+     Ok(tokenizer)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
++    use base64::prelude::*;
++
++    /// A rank file in Mistral's layout: rows 0-2 are holes (empty, `" {id}"` lines) that the config's specials fill,
++    /// then the 256 bytes, then "hi" (259) and "his" (260).
++    fn holed_fixture(dir: &Path, specials: &[(u32, &str)]) -> (std::path::PathBuf, std::path::PathBuf) {
++        let mut rows: Vec<Vec<u8>> = vec![Vec::new(); 3];
++        rows.extend((0..=255u8).map(|b| vec![b]));
++        rows.push(b"hi".to_vec());
++        rows.push(b"his".to_vec());
++        let ranks: String = rows
++            .iter()
++            .enumerate()
++            .map(|(i, r)| format!("{} {i}\n", BASE64_STANDARD.encode(r)))
++            .collect();
++        let decoder: Vec<String> =
++            specials.iter().map(|(id, c)| format!("\"{id}\": {{\"content\": \"{c}\"}}")).collect();
++        let (model, config) = (dir.join("tokenizer.model"), dir.join("tokenizer_config.json"));
++        std::fs::write(&model, ranks).unwrap();
++        std::fs::write(&config, format!("{{\"added_tokens_decoder\": {{{}}}}}", decoder.join(", "))).unwrap();
++        (model, config)
++    }
++
++    fn encode(tok: &mut Tokenizer, text: &[u8]) -> Vec<u32> {
++        let mut out = Vec::new();
++        tok.encode_with_added_tokens_flat(text, &mut out);
++        out
++    }
++
++    /// Halo patch: specials numbered among the ranks load into their empty rows, through the rank file, the pairs
++    /// file and the encoder tables alike, and encode and seed the same way on all three.
++    #[test]
++    fn specials_fill_their_rank_rows() {
++        let dir = tempfile::tempdir().unwrap();
++        let specials = [(0, "<unk>"), (1, "<s>"), (2, "</s>"), (262, "[INST]")];
++        let (model, config) = holed_fixture(dir.path(), &specials);
++        let mut from_ranks = load_tiktoken_model(&model, &config, PretokenizerType::GPT2).unwrap();
++        assert_eq!(from_ranks.vocab_size(), 263);
++        let text = b"<s>his</s>[INST]hi <unk>";
++        let want = vec![1, 260, 2, 262, 259, 3 + b' ' as u32, 0];
++        assert_eq!(encode(&mut from_ranks, text), want);
++        // The rows hold the specials' bytes for decoding.
++        let entries: Vec<(u32, &[u8])> = from_ranks.vocab_entries().take(3).collect();
++        assert_eq!(entries, vec![(0, &b"<unk>"[..]), (1, &b"<s>"[..]), (2, &b"</s>"[..])]);
++
++        // The pairs file has (MAX, MAX) at the holes, as at one-byte rows.
++        let pairs = from_ranks.merge_pairs();
++        assert!(pairs[..3].iter().all(|&p| p == (u32::MAX, u32::MAX)));
++        let pairs_path = dir.path().join("pairs");
++        let raw: Vec<u8> = pairs[..261].iter().flat_map(|(a, b)| [a.to_le_bytes(), b.to_le_bytes()]).flatten().collect();
++        std::fs::write(&pairs_path, raw).unwrap();
++        let mut from_pairs =
++            load_tiktoken_model_with_pairs(&model, &pairs_path, &config, PretokenizerType::GPT2).unwrap();
++
++        // The tables file writes the holes back as empty rows and gives them no seed exception.
++        let tables = encoder_tables(&from_ranks, 261).unwrap();
++        let tables_path = dir.path().join("tables");
++        std::fs::write(&tables_path, tables).unwrap();
++        let mut from_tables =
++            load_tiktoken_tables_with_pairs(&tables_path, &pairs_path, &config, PretokenizerType::GPT2).unwrap();
++        assert!(from_ranks.seed_exceptions(261).iter().all(|(rank, _)| *rank >= 3));
++
++        for (name, tok) in [("pairs", &mut from_pairs), ("tables", &mut from_tables)] {
++            assert_eq!(encode(tok, text), want, "{name}");
++            assert_eq!(tok.seed_state_digest(), from_ranks.seed_state_digest(), "{name}: seed state");
++            assert!(tok.vocab_entries().eq(from_ranks.vocab_entries()), "{name}: vocab");
++        }
++    }
++
++    /// Halo patch: a hole no added token fills, and an added token on a rank row that has bytes, both fail the load.
++    #[test]
++    fn rank_rows_take_only_their_own_specials() {
++        let dir = tempfile::tempdir().unwrap();
++        let (model, config) = holed_fixture(dir.path(), &[(0, "<unk>"), (1, "<s>")]);
++        let err = load_tiktoken_model(&model, &config, PretokenizerType::GPT2).unwrap_err();
++        assert!(err.to_string().contains("rank 2 has no bytes"), "{err}");
++
++        let (model, config) = holed_fixture(dir.path(), &[(0, "<unk>"), (1, "<s>"), (2, "</s>"), (259, "<x>")]);
++        let err = load_tiktoken_model(&model, &config, PretokenizerType::GPT2).unwrap_err();
++        assert!(err.to_string().contains("not empty"), "{err}");
++    }
+ }
 diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
---- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
-+++ ./src/parquet_pages.rs	2026-12-08 04:20:48
+--- ../gigatoken-0.9.0/src/parquet_pages.rs	2026-12-08 19:45:00
++++ ./src/parquet_pages.rs	2026-12-08 19:29:31
 @@ -0,0 +1,500 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
