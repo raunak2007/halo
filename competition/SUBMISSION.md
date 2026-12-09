@@ -40,7 +40,7 @@ only the base got right.
 
 Both models give a query for every question, so the gain is not answer format.
 
-Both models ran on one H100, with vLLM from `halo:vllm-0.32.0-1.3.0`, at temperature 0, with at most 512 new tokens
+Both models ran on one H100, with vLLM from `halo:vllm-0.32.0` (the moving tag as Modal cached it; reproduce with `halo:vllm-0.32.0-1.3.0`), at temperature 0, with at most 512 new tokens
 and a fixed "reply with the query only" system prompt. Training seed 0 is the published model. The checkpoint repo
 holds its LoRA adapter, and the eval served that adapter merged into the base with
 `scripts/after_training/merge_peft_adapters.py`; the command is in the manifest's notes.

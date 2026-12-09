@@ -98,7 +98,7 @@ The eval command in `competition/submission.yaml` prepares Spider dev, scores an
   training, dev for evaluation. Our training rows are an adaptation of Spider and are published under CC BY-SA 4.0.
 - Method: LoRA (Hu et al., 2021) through Halo's PEFT path.
 - Software: [Halo](https://github.com/whitecircle/halo) 1.3.0 (`competition` branch), vLLM 0.32.0 in
-  `halo:vllm-0.32.0-1.3.0`.
+  `halo:vllm-0.32.0` (the moving tag as Modal cached it; reproduce with `halo:vllm-0.32.0-1.3.0`).
 
 ## Limits
 
