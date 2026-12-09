@@ -14,8 +14,7 @@ question, and 70.79% of those queries return the right rows. We trained a LoRA a
 train, and measured it only on databases that never appear in training. It now gets 79.33% right, still with a query
 for every question, so the gain is in the SQL itself.
 
-The whole project, three training seeds and the evals, ran on Modal in about 3.5 GPU-hours on B200 and H200, for about
-$30 of credits.
+In total the project used about 3.5 GPU-hours on B200 and H200, about $30 of credits.
 
 ## Method
 
