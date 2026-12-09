@@ -10,8 +10,10 @@
 
 ## What changed and why
 
-We post-trained Inkling-2-Mini, Thinking Machines' looped mixture-of-experts model, with Halo LoRA SFT. The task is
-writing SQLite queries for questions about a database it has never seen (Spider text-to-SQL).
+We post-trained Inkling-2-Mini, Thinking Machines' looped mixture-of-experts model, with Halo LoRA SFT, and its
+execution accuracy on Spider dev rose from 71.47% to 80.01% (+8.54 pt, mean of 3 training seeds). The task is writing
+SQLite queries for questions about a database the model has never seen (Spider text-to-SQL).
+
 1. `ft/spider_sql/prep.py` downloads Spider 1.0. Each training row is a fixed system turn, the database's
    `CREATE TABLE` statements read from its SQLite file plus the question, and the gold query as the reply.
 2. `ft/spider_sql/effort_rows.py` sets each row's reasoning effort to none, so it renders the template's
@@ -28,12 +30,13 @@ writing SQLite queries for questions about a database it has never seen (Spider 
 6. `ft/spider_sql/score.py` scores by execution: it runs each reply's SQL read-only on the question's database and
    compares its rows with the gold query's.
 
-The claim is generalization to new databases: all 1,034 dev questions are on 20 databases no training row uses.
+The result measures generalization to new databases, because all 1,034 dev questions are on 20 databases that no
+training row uses.
 
 ## Result
 
-Spider dev (1,034 questions), greedy, execution accuracy rises from 71.47% to 80.01% (+8.54 pt). The value is the
-mean of 3 training seeds: 79.98, 79.30 and 80.75 (seeds 0, 1 and 2).
+On Spider dev (1,034 questions) with greedy decoding, the three training seeds score 79.98, 79.30 and 80.75 (seeds 0, 1
+and 2).
 
 | Seed | Tuned | Paired against the base: Δ, 95% CI, tuned only / base only |
 |---|---|---|
@@ -41,12 +44,12 @@ mean of 3 training seeds: 79.98, 79.30 and 80.75 (seeds 0, 1 and 2).
 | 1 | 79.30 | +7.83, [+5.03, +10.64], 156 / 75 |
 | 2 | 80.75 | +9.28, [+6.67, +11.99], 157 / 61 |
 
-- Most of the gain is better SQL. The base gave no query for 25 questions, and every tuned model answers all 1,034.
-  On the 1,009 questions where the base wrote SQL, seed 0 goes from 73.24% to 80.38% (+7.14, CI [+4.46, +9.81]). It
-  gets 16 of the other 25 right, which is 1.55 points.
+Most of the gain is better SQL. The base gave no query for 25 questions, and every tuned model answers all 1,034. On
+the 1,009 questions where the base wrote SQL, seed 0 goes from 73.24% to 80.38% (+7.14, CI [+4.46, +9.81]). It gets
+16 of the other 25 right, which is 1.55 points.
 
-Conditions: upstream vLLM v0.35.0 on one H100, temperature 0, at most 1,024 new tokens, a fixed "reply with the query
-only" system prompt, reasoning effort none and vLLM's `inkling` reasoning parser, for both models. Training seed 0 is
+Both models ran on upstream vLLM v0.35.0 on one H100, at temperature 0, at most 1,024 new tokens and reasoning effort
+none, with a fixed "reply with the query only" system prompt and vLLM's `inkling` reasoning parser. Training seed 0 is
 the published adapter.
 
 ## How to reproduce

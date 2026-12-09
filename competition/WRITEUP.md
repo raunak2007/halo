@@ -10,10 +10,13 @@ Training data: https://huggingface.co/datasets/raunak2007/inkling2-mini-spider-s
 
 Inkling-2-Mini is Thinking Machines' looped mixture-of-experts model: 26B parameters, 3.5B active, with its middle 12
 layers run three times per token. We asked it to write one SQLite query for each Spider dev question, at the lowest
-reasoning effort. Out of the box, 71.47% of its queries return the right rows, and for 25 questions it gives no query
-at all. We trained a LoRA adapter for it with Halo on Spider train, and measured it only on databases that never
-appear in training. It now gets 80.01% right and writes a query every time. Most of the gain is better SQL, not
-answer format: on the questions the base did answer with SQL, seed 0 goes from 73.24% to 80.38%.
+reasoning effort. Out of the box, 71.47% of its queries return the right rows, and it gives no query for 25 questions.
+
+We trained a LoRA adapter for it with Halo on Spider train, and measured it only on databases that never appear in
+training. It now gets 80.01% right and writes a query every time. Most of the gain is better SQL. On the questions the
+base did answer with SQL, seed 0 goes from 73.24% to 80.38%.
+
+The whole project, three training seeds and the evals, ran on Modal in about 5 GPU-hours, for about $25 of credits.
 
 ## Method
 
@@ -23,12 +26,12 @@ answer format: on the questions the base did answer with SQL, seed 0 goes from 7
      only."
    - user: the database's `CREATE TABLE` statements, read from its SQLite file, then the question.
    - assistant: the gold query.
-2. Reasoning effort. Inkling's template ends every prompt with a "Thinking effort level" line and defaults it to 0.9.
+2. **Reasoning effort.** Inkling's template ends every prompt with a "Thinking effort level" line and defaults it to 0.9.
    Each row carries `reasoning_effort: none`, so it renders "Thinking effort level: 0", and the eval server sends the
    same effort by default.
-3. No overlap with the eval. Spider dev's 20 databases are not in train. We drop a train row if its database has an
+3. **No overlap with the eval.** Spider dev's 20 databases are not in train. We drop a train row if its database has an
    eval database's tables and columns (none did). We also drop it if its question plus SQL shares a word 13-gram with a
-   dev item, or is a MinHash near-duplicate of one (Jaccard ≥ 0.7). That drops 71 rows and leaves 6,929.
+   dev item, or is a MinHash near-duplicate of one (Jaccard ≥ 0.7). Together these checks drop 71 rows and leave 6,929.
 4. **Train.** Halo SFT with LoRA, rank 32 and alpha 64, on the text tower's attention projections (q, k, v, the
    relative position bias and o) in all 24 layers, with loss on the reply only. The 128 experts, the router and the
    vision tower are frozen.
@@ -41,13 +44,13 @@ answer format: on the questions the base did answer with SQL, seed 0 goes from 7
    behind Halo's `export-engine-adapter`. It also checks every module name against the release's checkpoint.
 6. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 1,024 new tokens) collects each model's
    reply to the 1,034 dev questions from a vLLM v0.35.0 server on one H100.
-   - Effort 0 does not stop Inkling-2-Mini thinking; its model card says so. The model writes a short thinking block
+   - As its model card says, effort 0 does not stop Inkling-2-Mini from thinking. The model writes a short thinking block
      before its reply. vLLM's `inkling` reasoning parser moves that block into `reasoning_content`, and only the reply
      is scored, for both models.
    - `ft/spider_sql/score.py` takes the SQL from each reply the same way for both models: the first fenced block, else
      from the first `SELECT` or `WITH`, cut at the first `;`.
    - It runs the SQL read-only on the question's database with a 30 s cutoff. A reply is correct when its rows equal
-     the gold query's: as a multiset, or in order when the gold query has `ORDER BY`. This is Spider's execution
+     the gold query's: as a multiset, or in order when the gold query has `ORDER BY`. The score is Spider's execution
      accuracy.
 
 ## Results
@@ -56,9 +59,9 @@ answer format: on the questions the base did answer with SQL, seed 0 goes from 7
 |---|---|---|---|---|---|
 | Spider dev, unseen databases | 1,034 | 71.47 | 79.98 / 79.30 / 80.75 | **80.01** | **+8.54** |
 
-- Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
+- Greedy decoding gives the same answers on every eval seed, so we repeat the training instead: three runs that
   differ only in the seed.
-- Paired per question against the base:
+- We paired each seed with the base question by question:
 
   | Seed | Δ, 95% bootstrap CI, questions fixed / broken |
   |---|---|
@@ -66,7 +69,8 @@ answer format: on the questions the base did answer with SQL, seed 0 goes from 7
   | 1 | +7.83, [+5.03, +10.64], 156 / 75 |
   | 2 | +9.28, [+6.67, +11.99], 157 / 61 |
 
-- How much is format? The base gave no query for 25 questions, and every tuned model gives one for all 1,034.
+- The base gave no query for 25 questions, and every tuned model gives one for all 1,034. Splitting the questions by
+  whether the base wrote SQL separates the gain from format and the gain from better SQL:
 
   | Seed | The 1,009 the base answered with SQL (base 73.24%) | The 25 it did not |
   |---|---|---|
@@ -137,6 +141,6 @@ accuracy on its last line.
     adapter. The eval client and execution scoring ran on CPU.
   - Three LoRA SFT runs on one H200 each (`halo:hopper-1.3.0`), 51 minutes of training each, followed by the
     adapter export.
-  - Total: about 5 GPU-hours, about $25 of credits.
+  - The total cost of these jobs is in the opening section.
   - Images: training on `halo:hopper-1.3.0`, every eval on upstream `vllm/vllm-openai:v0.35.0`. Halo's own vLLM image
     for Inkling 2 (`halo:vllm-0.1.dev25249`) predates Inkling-2-Mini, which upstream vLLM serves from v0.35.0.
