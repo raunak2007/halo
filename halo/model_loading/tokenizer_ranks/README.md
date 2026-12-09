@@ -23,5 +23,25 @@ slot for slot, as the rank-file build; this one was checked to give that build's
 devbench FineWeb sample, and the audit script records one only after its encoder has the rank-file build's seed
 state and gives the rank file's ids on every audited text.
 
-This branch's audited snapshot, of [google/gemma-4-26B-A4B-it](https://huggingface.co/google/gemma-4-26B-A4B-it) at revision `4d7ae4984b7db7de8f8457170b3f1a419ee76d52`, has no rank file: it is a SentencePiece-style BPE with byte fallback, not a byte-level BPE, so it has no tiktoken rank form, so the
-encoder is built from the snapshot's own `tokenizer.json`.
+This branch's audited snapshot, of [google/gemma-4-26B-A4B-it](https://huggingface.co/google/gemma-4-26B-A4B-it) at revision `4d7ae4984b7db7de8f8457170b3f1a419ee76d52`, has no rank file: it is a SentencePiece-style BPE with byte fallback, not a byte-level BPE, so it has no tiktoken rank
+form.
+
+A `.spm` file is the SentencePiece snapshot of a byte_fallback BPE `tokenizer.json`, as Halo's gigatoken extension
+writes it (`_sentencepiece_snapshot`), all little-endian u32: `HALOSPM1`, the id count, one byte offset per id plus one
+and the ids' bytes (before the added tokens extend them), the ascending ids the bytes-to-id table names, 256
+byte-fallback ids, every merge as `(left, right, merged, rank)` in rising rank, then the file's own `normalizer`,
+`pre_tokenizer` and `added_tokens` as one JSON object, kept verbatim. The extension rebuilds the model from it
+(`SentencePieceTokenizer.from_sentencepiece_snapshot`, without the GIL) in about 24 ms, where the `tokenizer.json`
+build takes about 0.6 s: it checks the ids, ranks and pairs and runs the configuration through the json build's own
+code (`finish_sentencepiece`). The audit script, run with no rank scheme, records one only after the model built back
+from it has the `tokenizer.json` build's model digest (`_state_digest`) and gives the tokenizer's ids on every audited
+text. `load_tokenizer` picks the reader by the file's first eight bytes (`HALOSPM1` or `HALOBPE1`).
+
+## Licence of the shipped file
+
+`3e4830c5c22d9cc22b9b379e06fea49040e9df4598f2df8ce00b3a2ea757d27e.spm` is derived from the `tokenizer.json` of
+[google/gemma-4-26B-A4B-it](https://huggingface.co/google/gemma-4-26B-A4B-it) (revision
+`4d7ae4984b7db7de8f8457170b3f1a419ee76d52`), licensed under the Apache License 2.0 (the model card's licence; the
+[Gemma 4 licence page](https://ai.google.dev/gemma/docs/gemma_4_license) it links is the Apache License 2.0 text). It
+holds that tokenizer's vocabulary, merges and normalizer, pre-tokenizer and added-token settings in a different
+layout, written by `scripts/before_training/audit_tokenizer.py`; no other part of the model is included.
