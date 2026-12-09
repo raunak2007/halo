@@ -1,0 +1,72 @@
+# ft-nemotron: Nemotron 3.5 Lightning (nemotron_h, 31.6B, ~3B active) LoRA on Spider train (text-to-SQL), thinking off,
+# one 8-GPU node at ep8: the shipped examples/sft/nemotron_h/nemotron-3.5-lightning-ep8-lora.yaml with the Spider rows,
+# adapters on attention and Mamba only. Leaving the experts out keeps the save a ~115 MB adapter that
+# merge_peft_adapters.py folds (it refuses expert LoRA), where expert LoRA would fold a 59 GiB model at every save.
+# Thinking off: the hub template renders an assistant turn with no reasoning as <think></think> plus its text, which
+# trains as part of the completion; the server runs with enable_thinking false, whose generation prompt ends in the
+# same <think></think> (chat_template.jinja at a9904d24, lines 104-105 and 184-188).
+# Data: ft/spider_sql/prep.py (Spider train, deduped against Spider dev); the same rows ft-mistral trained on.
+# Launch: modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml \
+#   --tag nemo-spider --gpu H100 --nproc 8 --memory 262144
+
+# --- Model ---
+model_name_or_path: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+model_revision: a9904d24bcc1d289a1950fa9d2b978c47cf903b9
+# No expert adapter, so nothing should move the router: bias_update would train the 23 router biases outside the
+# adapter. none keeps the merged model equal to the release outside the adapted projections.
+moe_balancing: none
+
+# --- Dataset ---
+dataset:
+- /ft/data/spider_sql/sft.jsonl
+conversation_field: messages
+test_size: 0.02
+
+# --- Parallelism & MoE precision ---
+expert_parallel_size: 8               # 128 routed experts -> 16/rank; one dispatch group on 8 GPUs (the measured shape)
+fp32_grad_reduce: true
+
+# --- LoRA: attention (6 layers) and Mamba (23 layers) via PEFT; experts, shared expert and router frozen ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- in_proj
+- out_proj
+
+# --- Attention & sequence ---
+packing: true                         # documents stay apart: the Mamba scan reads seq_idx, attention cu_seq_lens
+max_length: 8192
+
+# --- Training schedule: 1 x 4 x 8 GPUs = 32 packed rows of 8,192 a step ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+num_train_epochs: 2.0
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 5
+max_grad_norm: 1.0
+seed: 0
+
+# --- Checkpointing & evaluation ---
+eval_strategy: epoch
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+output_dir: checkpoints/sft-nemotron3.5-lightning-spider-lora
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+remove_unused_columns: false
+dataloader_num_workers: 2
+
+# --- Tokens & chat template ---
+pad_token: <unk>
+assistant_message_template: "<|im_start|>assistant\n"

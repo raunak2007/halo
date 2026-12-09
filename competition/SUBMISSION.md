@@ -1,45 +1,75 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: ft-nemotron
+- Model: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+- Best-use tracks: modal
+- Team lead: @raunak2007
+- Branch of the public fork that holds the final code: ft-nemotron
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We post-trained Nemotron 3.5 Lightning, NVIDIA's 30B mixture-of-experts model with about 3B parameters active per
+token, with Halo LoRA SFT. The task is writing SQLite queries for questions about a database the model has never seen
+(Spider text-to-SQL), with thinking off, the fast mode Lightning is served in.
+1. `ft/spider_sql/prep.py` downloads Spider 1.0. Each training row is a fixed system turn, the database's
+   `CREATE TABLE` statements read from its SQLite file plus the question, and the gold query as the reply.
+2. Spider's dev databases are disjoint from train by design. We also check that no train database shares an eval
+   database's tables and columns (0 dropped). `ft/dedupe.py` drops the 71 train rows that share a word 13-gram of
+   question plus SQL with a dev item, leaving 6,929 rows.
+3. `ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml` trains a rank-32 LoRA on the 6 attention layers and the
+   23 Mamba layers. The routed experts and the router stay frozen. It runs at ep8 on one 8× H100 node, for 2 epochs,
+   in about 3.5 minutes of training. `ft/modal_eval.py::merge` then merges the adapter into the base on a CPU
+   container.
+4. Thinking off: the hub template renders each training reply as `<think></think>` plus the query, and the server
+   runs with `enable_thinking: false`, whose prompt ends in the same `<think></think>`.
+5. `ft/spider_sql/score.py` scores by execution: it runs each reply's SQL read-only on the question's database and
+   compares its rows with the gold query's.
+
+The claim is generalization to new databases: all 1,034 dev questions are on 20 databases no training row uses.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Spider dev (1,034 questions), greedy, thinking off, execution accuracy: **67.41% → 72.63%** (+5.22 pt). The value is
+the mean of 3 training seeds: 72.82, 72.44 and 72.63 (seeds 0, 1 and 2; sd 0.19).
+
+| Seed | Tuned | Δ | Paired 95% CI | Tuned only / base only |
+|---|---|---|---|---|
+| 0 | 72.82 | +5.42 | [+2.90, +7.93] | 121 / 65 |
+| 1 | 72.44 | +5.03 | [+2.51, +7.54] | 117 / 65 |
+| 2 | 72.63 | +5.22 | [+2.71, +7.74] | 117 / 63 |
+
+- Part of the gain is answer format. The base gave no query for 41 questions, answering "USA" and the like; every
+  tuned model gives a query for all 1,034. <format split>
+
+Conditions: vLLM from `halo:vllm-0.32.0` on one H200, temperature 0, at most 512 new tokens, a fixed "reply with the
+query only" system prompt, thinking off for both models. Training seed 0 is the published model.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+torchrun --nproc_per_node=8 scripts/training/sft.py ft/spider_sql/sft-nemotron3.5-lightning-spider-lora.yaml --output_dir=/ft/runs/nemo-spider-s0/train --report_to=none
+python scripts/after_training/merge_peft_adapters.py --adapter_dir <the run's last checkpoint> --output_dir <merged> --base_revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+This needs one 8-GPU H100 node and the prepared data at `/ft/data/spider_sql/sft.jsonl` (`python -m
+ft.spider_sql.prep --out /ft/data/spider_sql`, or the published dataset). The full pipeline, from prep through SFT,
+merge and eval, runs on Modal through `ft/modal_eval.py` (`competition/FT-PIPELINE.md`). The eval command in the
+manifest scores any model a vLLM server serves as `ftmodel`. Start that server with thinking off, as the manifest's
+notes give, and the command prints the execution accuracy on its last line.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+- Spider 1.0 (Yu et al., 2018), CC BY-SA 4.0: training and eval data.
+- LoRA (Hu et al., 2021), through Halo's PEFT path.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+- Only Spider dev was tested: English questions over small SQLite databases, one query per question.
+- Spider dev has been public since 2018, so both models may have seen it. No newer out-of-distribution set was run.
+- Measured with thinking off only. Thinking on, general chat, instruction following and tool use were not evaluated.
 
 ## Acknowledgment
 
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
-
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @raunak2007, 2026-12-01
