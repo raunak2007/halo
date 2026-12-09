@@ -1,13 +1,16 @@
 """An audit's added-tokens config: written for a snapshot whose tokenizer_config.json leaves added tokens to its
 tokenizer.json, and read by the rank-file builds in place of the snapshot's config."""
 
+import base64
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import pytest
 
 from halo.model_loading import deferred_tokenizer as dt
+from halo.model_loading import patched_gigatoken as pg
 from halo.model_loading import tokenizer_backend as tb
 
 ADDED = [
@@ -134,3 +137,28 @@ def test_an_added_tokens_file_that_is_not_the_recorded_one_is_not_built_from(tmp
     assert extension.configs == []
     missing = _audit(ranks_sha256="", added_tokens="absent.added.json", added_tokens_sha256="0" * 64)
     assert tb._audited_backend(str(snapshot), missing, extension) is None
+
+
+@pytest.mark.skipif(
+    pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION) is None
+    or tb.gigatoken is None
+    or dt.installed_libraries().get("gigatoken") != pg.PATCHED_FROM_VERSION,
+    reason="the patched gigatoken extension applies only to its gigatoken release on Linux x86-64",
+)
+def test_rank_file_build_adds_many_special_tokens_at_once(tmp_path: Path):
+    """2,048 added tokens, Muse Glimmer's count, each resolve to their id, and the build adds them in one automaton
+    build: one per token took over a second for 2,048."""
+    ext = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    ranks = tmp_path / "bytes.tiktoken"
+    ranks.write_text("".join(f"{base64.b64encode(bytes([b])).decode()} {b}\n" for b in range(256)))
+    config = tmp_path / "added.json"
+    specials = {str(256 + i): {"content": f"<|reserved_special_token_{i}|>", "special": True} for i in range(2048)}
+    config.write_text(json.dumps({"added_tokens_decoder": specials}))
+    start = time.perf_counter()
+    tokenizer = ext.BPETokenizer.from_tiktoken_model(str(ranks), str(config), "o200k")
+    seconds = time.perf_counter() - start
+    ids = tokenizer.encode(
+        "a<|reserved_special_token_0|><|reserved_special_token_2047|><|reserved_special_token_204|>"
+    )
+    assert ids.tolist() == [ord("a"), 256, 256 + 2047, 256 + 204]
+    assert seconds < 0.3, f"adding 2,048 special tokens took {seconds:.2f}s"
