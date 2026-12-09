@@ -13,7 +13,9 @@ it as encoder tables, which with the merge pairs build the same encoder without 
 recorded only if that encoder has the paired build's seed state and gives the rank file's ids on every text.
 A snapshot whose tokenizer_config.json leaves some added tokens to its tokenizer.json gets those tokens written beside
 the rank file as a config of their own, which every rank-file build here and at bake time reads in place of the
-snapshot's; it is recorded with the rank file.
+snapshot's; it is recorded with the rank file. A rank file with rows left empty for added tokens numbered among the
+ranks (Mistral's and Nemotron's specials) loads only in Halo's gigatoken extension, which then builds the checked
+encoder too; without it the audit stops.
 
 Usage:
     python scripts/before_training/audit_tokenizer.py <snapshot dir> --texts <file.parquet> [...] [--column text]
@@ -35,6 +37,7 @@ from halo.model_loading.deferred_tokenizer import (
     TOKENIZER_RANKS_DIR,
     added_tokens_config,
     byte_level_rank_file,
+    rank_file_holes,
     record_audited_tokenizer,
 )
 from halo.model_loading.patched_gigatoken import load_patched_gigatoken
@@ -74,7 +77,12 @@ def main() -> None:
             staged_added = TOKENIZER_RANKS_DIR / "staged.added.json"
             staged_added.write_bytes(added)
             config = str(staged_added)
-        ranked = gigatoken.gigatoken_rs.BPETokenizer.from_tiktoken_model(str(staged), config, args.ranks_scheme)
+        builder = gigatoken.gigatoken_rs
+        if rank_file_holes(ranks):
+            builder = load_patched_gigatoken(version("gigatoken"))
+            if builder is None:
+                raise SystemExit("a rank file with rows left for added tokens needs Halo's gigatoken extension")
+        ranked = builder.BPETokenizer.from_tiktoken_model(str(staged), config, args.ranks_scheme)
     for text in texts:
         want = tokenizer(text, add_special_tokens=False)["input_ids"]
         for name, encoder in (("gigatoken", native), ("its rank file", ranked)):
