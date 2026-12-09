@@ -34,9 +34,9 @@ if modal.is_local() and not os.environ.get("HALO_SRC"):
     raise SystemExit("set HALO_SRC to a Halo worktree no one commits to during the run: Modal uploads it file by file")
 HALO_SRC = pathlib.Path(os.environ.get("HALO_SRC", "/workspace"))
 FT_DIR = pathlib.Path(__file__).resolve().parent
-VLLM_IMAGE = os.environ.get("FT_VLLM_IMAGE", "public.ecr.aws/whitecircle/halo:vllm-0.32.0")
-# FT_TRAINER_IMAGE=public.ecr.aws/whitecircle/halo:blackwell for a B200 run (FA4, e.g. gpt-oss with live sinks).
-TRAINER_IMAGE = os.environ.get("FT_TRAINER_IMAGE", "public.ecr.aws/whitecircle/halo:hopper")
+VLLM_IMAGE = os.environ.get("FT_VLLM_IMAGE", "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0")
+# FT_TRAINER_IMAGE=public.ecr.aws/whitecircle/halo:blackwell-1.3.0 for a B200 run (FA4, e.g. gpt-oss with live sinks).
+TRAINER_IMAGE = os.environ.get("FT_TRAINER_IMAGE", "public.ecr.aws/whitecircle/halo:hopper-1.3.0")
 SERVED_NAME = "ftmodel"  # one name for base and trained model, so the eval command is identical for both
 _IGNORE = [
     "**/__pycache__",
