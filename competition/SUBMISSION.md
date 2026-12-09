@@ -26,7 +26,7 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 Measured with the reference kit (`compare.py run mistral-small-4-tokenization-cpu16 --base db5cca3f --repeats 3`, the kit at Halo's competition tip of Dec 2, whose clock takes in the tokenizer and sample loads) on Modal, in the public Halo image hopper-1.3.0, CPU only: 16 map workers pinned to CPUs 0-15, the row's FineWeb-Edu sample with the Mistral Small 4 tokenizer, one discarded warm-up launch per side, 3 interleaved launches per side, head `9d864d8a` from a clean checkout. No seed: the bake is deterministic.
 
-- Whole sample: 3,814,109.9 → 434,034,710.0 text-tokens/s (median of 3 per side), 113.797x (+11279.7%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit), cold_launches, whole_launch. The head's median saves ? s in the clock.
+- Whole sample: 3,814,109.9 → 434,034,710.0 text-tokens/s (median of 3 per side), 113.797x (+11279.7%). Checks passed on every launch: inputs, batch_digests (the token IDs match the base bit for bit), cold_launches, whole_launch. The head's median saves 27.2 s in the clock.
 
 `result.json` and each launch's log and recording are in `competition/results/mistral-small-4-tokenization-cpu16/`. This branch carries the code of our opt-hf submission (branch `work`, 160.147x on `qwen3-4b-tokenization-cpu16`), with Mistral Small 4's audited tokenizer, and the extension and audit changes its rank file needs, in place of Qwen3's; the earlier runs listed there were measured on the Qwen3 row, not on this one. Base throughput varies about 15% between Modal containers, so compare speedups within a run.
 
