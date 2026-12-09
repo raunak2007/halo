@@ -1,4 +1,4 @@
-# Muse Glimmer 30B writes correct SQL for <mean>% of questions on unseen Spider databases, up from 70.79%
+# Muse Glimmer 30B writes correct SQL for 79.33% of questions on unseen Spider databases, up from 70.79%
 
 Team lead: @raunak2007
 Track: ft-meta (meta-models/Muse-Glimmer-30B)
@@ -11,7 +11,7 @@ Training data: https://huggingface.co/datasets/raunak2007/muse-glimmer-30b-spide
 Muse Glimmer is Meta's 30B model for agents that run on local hardware, and querying a database is one of the most
 common things an agent does. Out of the box, at low reasoning strength, Glimmer writes a query for every Spider dev
 question, and 70.79% of those queries return the right rows. We trained a LoRA adapter for it with Halo on Spider
-train, and measured it only on databases that never appear in training. It now gets <mean>% right, still with a query
+train, and measured it only on databases that never appear in training. It now gets 79.33% right, still with a query
 for every question, so the gain is in the SQL itself.
 
 ## Method
@@ -48,7 +48,7 @@ for every question, so the gain is in the SQL itself.
 
 | Eval set | Questions | Base | Tuned (seeds 0 / 1 / 2) | Mean | Δ |
 |---|---|---|---|---|---|
-| Spider dev, unseen databases | 1,034 | 70.79 | 79.98 / <seed1> / <seed2> | **<mean>** | **+<delta>** |
+| Spider dev, unseen databases | 1,034 | 70.79 | 79.98 / 78.14 / 79.88 | **79.33** | **+8.54** |
 
 - Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
   differ only in the seed.
@@ -57,8 +57,8 @@ for every question, so the gain is in the SQL itself.
   | Seed | Δ, 95% bootstrap CI, questions fixed / broken |
   |---|---|
   | 0 | +9.19, [+6.58, +11.80], 151 / 56 |
-  | 1 | <s1 paired> |
-  | 2 | <s2 paired> |
+  | 1 | +7.35, [+4.74, +9.86], 136 / 60 |
+  | 2 | +9.09, [+6.58, +11.61], 143 / 49 |
 
 - The gain is not format. The base and every tuned model give a query for all 1,034 questions; the tuned queries are
   right more often.
@@ -112,7 +112,9 @@ prints the execution accuracy on its last line.
     the base plus the adapter. The eval client and execution scoring ran on CPU.
   - Three LoRA SFT runs on one B200 each (`halo:blackwell-1.3.0`): 31 minutes of training plus load and save, about
     $9 a run.
-  - Total: <GPU-hours> GPU-hours, <$> of credits.
+  - Total: about 3.5 GPU-hours on B200 and H200, about $30 of credits. That includes two seed-1 training attempts a
+    dropped client connection killed, one before training and one at step 168. Seeds 1 and 2 then trained in a deployed
+    Modal app (`modal deploy`, then a spawned `run_sft`), which a dropped client cannot cancel.
   - Images: training ran on `halo:blackwell-1.3.0`, and every eval reported here on `halo:vllm-0.32.0-1.3.0`. A first
     base eval on the moving `halo:vllm-0.32.0` tag, which has since been rebuilt past 1.3.0, scored 71.57 and disagrees
     with the pinned base on 20 of the 1,034 questions. We don't use it, so base and tuned models are compared on one

@@ -30,14 +30,14 @@ The claim is generalization to new databases: all 1,034 dev questions are on 20 
 
 ## Result
 
-Spider dev (1,034 questions), greedy, execution accuracy rises from 70.79% to <mean>% (+<delta> pt). The value is the mean
-of 3 training seeds: 79.98, <seed1> and <seed2> (seeds 0, 1 and 2).
+Spider dev (1,034 questions), greedy, execution accuracy rises from 70.79% to 79.33% (+8.54 pt). The value is the mean
+of 3 training seeds: 79.98, 78.14 and 79.88 (seeds 0, 1 and 2).
 
 | Seed | Tuned | Paired against the base: Δ, 95% CI, tuned only / base only |
 |---|---|---|
 | 0 | 79.98 | +9.19, [+6.58, +11.80], 151 / 56 |
-| 1 | <seed1> | <s1 paired> |
-| 2 | <seed2> | <s2 paired> |
+| 1 | 78.14 | +7.35, [+4.74, +9.86], 136 / 60 |
+| 2 | 79.88 | +9.09, [+6.58, +11.61], 143 / 49 |
 
 - The gain is not answer format: the base and every tuned model write a query for all 1,034 questions.
 

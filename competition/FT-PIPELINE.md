@@ -56,9 +56,11 @@ for s in 0 1 2; do
 done
 ```
 
-- Seeds 1 and 2 ran under the SFT tags `muse-spider-s1r` and `muse-spider-s2r` (a network drop killed the first
-  seed-1 launch before training), so their adapters are at `/ft/runs/muse-spider-s{1,2}r/final`; their evals kept the
-  tags `muse-tuned-s1` and `muse-tuned-s2`. The loop above is the recipe; only the tag names differ.
+- Seeds 1 and 2 trained under the SFT tags `muse-spider-s1b` and `muse-spider-s2b`, so their adapters are at
+  `/ft/runs/muse-spider-s{1,2}b/final`; their evals kept the tags `muse-tuned-s1` and `muse-tuned-s2`. Two seed-1
+  launches had died to a dropped client connection (one before training, one at step 168), so these ran in a deployed
+  app: `modal deploy --name halo-ft-meta ft/modal_eval.py`, then `run_sft` spawned from it, which a client that
+  disconnects cannot cancel. The loop above is the recipe; only the tag names and the launch differ.
 - `S` must equal `MUSE_SYSTEM_PROMPT` in `ft/spider_sql/muse_rows.py`, which the rows carry.
 - The tuned eval serves the base with the adapter (`--adapter` adds `--enable-lora --max-lora-rank 64`). The
   public checkpoint is the adapter, and the judges' server line is the base plus `--lora-modules ftmodel=<adapter>`.
