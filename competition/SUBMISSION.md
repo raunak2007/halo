@@ -47,7 +47,7 @@ the mean of 3 training seeds: 72.82, 72.44 and 72.63 (seeds 0, 1 and 2; sd 0.19)
   73.01, 72.71 and 72.71: +2.82 pt (95% CI [+0.40, +5.34]), +2.52 [+0.10, +5.04] and +2.52 [+0.10, +5.04]. That
   half clears zero on every seed, but only just.
 
-Conditions: vLLM from `halo:vllm-0.32.0` on one H200, temperature 0, at most 512 new tokens, a fixed "reply with the
+Conditions: vLLM from `halo:vllm-0.32.0-1.3.0` on one H200, temperature 0, at most 512 new tokens, a fixed "reply with the
 query only" system prompt, thinking off for both models. Training seed 0 is the published model.
 
 ## How to reproduce

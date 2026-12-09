@@ -113,7 +113,7 @@ last line.
   training, dev for evaluation. Our training rows are an adaptation of Spider and are published under CC BY-SA 4.0.
 - Method: LoRA (Hu et al., 2021) through Halo's PEFT path.
 - Software: [Halo](https://github.com/whitecircle/halo) 1.3.0 (`competition` branch), vLLM 0.32.0 in
-  `halo:vllm-0.32.0`.
+  `halo:vllm-0.32.0-1.3.0`.
 
 ## Limits
 
@@ -136,3 +136,7 @@ last line.
   - Three adapter merges on a 16-core CPU container.
   - Total: about 3 GPU-hours (8× H100 training, three runs of about 4 minutes plus load and save; H200 evals) and about
     $15 of Modal credits.
+  - Images: our runs used the moving tags `halo:hopper` and `halo:vllm-0.32.0` as Modal first cached them for our
+    workspace. Modal caches a registry image by its tag, not its digest, so the base and tuned evals ran on the same
+    image, but the exact digest was not recorded, and both tags have since been rebuilt as 1.3.1. Reproduce with the
+    1.3.0 pins, `halo:hopper-1.3.0` and `halo:vllm-0.32.0-1.3.0`, which `ft/modal_eval.py` now names.
