@@ -1,7 +1,9 @@
 {
   "4c96e99e80e11916f79916365b86af001b593f11f373c38e265b360aff83f8db": {
-    "encoder_tables": null,
-    "encoder_tables_sha256": null,
+    "added_tokens": null,
+    "added_tokens_sha256": null,
+    "encoder_tables": "4c96e99e80e11916f79916365b86af001b593f11f373c38e265b360aff83f8db.tables",
+    "encoder_tables_sha256": "2ae4bdbdda0ce7374488e0dccf3bf68c5f9838731ec5f2f564c39130b9e1c5be",
     "eos_token": "<|im_end|>",
     "eos_token_id": 11,
     "length": 131072,
@@ -10,8 +12,8 @@
       "tokenizers": "0.23.1",
       "transformers": "5.24.1"
     },
-    "merge_pairs": null,
-    "merge_pairs_sha256": null,
+    "merge_pairs": "4c96e99e80e11916f79916365b86af001b593f11f373c38e265b360aff83f8db.pairs",
+    "merge_pairs_sha256": "e8bb72700990ecfedccfcc77a24dea4360f0fff1f65d8b90e544e78baffc6ac7",
     "pad_token": "<|im_end|>",
     "probe_ids_sha256": "10081b192a4a88614b7a74d4ba18dae6bfbfda5f8620015b20d50608e4329b81",
     "probes": [
@@ -21,9 +23,9 @@
       "<s> text between <|im_end|> text between <unk>",
       "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nbackend probe?<|im_end|>\n<|im_start|>assistant\n<think></think>backend probe.<|im_end|>\n"
     ],
-    "ranks": null,
-    "ranks_scheme": null,
-    "ranks_sha256": null,
+    "ranks": "4c96e99e80e11916f79916365b86af001b593f11f373c38e265b360aff83f8db.tiktoken",
+    "ranks_scheme": "nemotron",
+    "ranks_sha256": "1b89581ebd2a1c511b749f6eed866d89bc0e3f7b44a7e5414773f84486942510",
     "tokenizer_class": "TokenizersBackend"
   }
 }
