@@ -257,14 +257,32 @@ def added_tokens_config(snapshot: str | Path) -> bytes | None:
 
 
 def byte_level_rank_file(snapshot: str | Path) -> bytes:
-    """The snapshot's byte-level BPE vocabulary as tiktoken rank lines: each token's bytes in base64, then its id."""
-    model = json.loads((Path(snapshot) / "tokenizer.json").read_text())["model"]
+    """The snapshot's byte-level BPE vocabulary as tiktoken rank lines: each token's bytes in base64, then its id. An
+    added token numbered among the ranks (below the last id that is not an added token's, as Mistral's and Nemotron's
+    specials at ids 0-999) gets an empty row, ``" {id}"``, which Halo's gigatoken extension fills with the added token
+    at load; an id below that bound that is neither a rank nor an added token raises."""
+    tokenizer = json.loads((Path(snapshot) / "tokenizer.json").read_text())
+    model = tokenizer["model"]
     if model.get("type") != "BPE" or not isinstance(model.get("vocab"), dict):
         raise ValueError("a rank file needs a BPE tokenizer.json with a vocabulary map")
+    added = {token["id"] for token in tokenizer.get("added_tokens") or []}
+    by_id = {rank: token for token, rank in model["vocab"].items()}
+    last_rank = max((rank for rank in by_id if rank not in added), default=-1)
     decoder = _byte_level_decoder()
     lines = []
-    for token, rank in sorted(model["vocab"].items(), key=lambda item: item[1]):
+    for rank in sorted(set(by_id) | {rank for rank in added if rank < last_rank}):
+        if rank < last_rank and rank in added:
+            lines.append(f" {rank}")
+            continue
+        token = by_id[rank]
         if any(char not in decoder for char in token):
             raise ValueError(f"token {token!r} is not byte-level")
         lines.append(f"{base64.b64encode(bytes(decoder[char] for char in token)).decode()} {rank}")
+    if (gap := next((i for i, line in enumerate(lines) if not line.endswith(f" {i}")), None)) is not None:
+        raise ValueError(f"id {gap} is neither a rank nor an added token: a rank file needs dense ids")
     return ("\n".join(lines) + "\n").encode()
+
+
+def rank_file_holes(ranks: bytes) -> int:
+    """How many rows of a rank file :func:`byte_level_rank_file` left empty for added tokens."""
+    return sum(1 for line in ranks.splitlines() if line.startswith(b" "))
