@@ -372,11 +372,12 @@ class _GigatokenBatchEncoder:
 
 def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: ModuleType) -> Any | None:
     """``extension``'s gigatoken backend from the audit's rank file, if it records one and the file is the one it
-    records; with the audit's merge pairs when the extension reads them and the file is the one recorded. With the
-    audit's encoder tables too, under the same conditions, the backend is built from them and the merge pairs, as
-    the audit checked it gives the rank file's encoder, and the rank file is not read."""
+    records (with none, from the snapshot's tokenizer.json where :func:`_builds_json_backend` holds for ``extension``);
+    with the audit's merge pairs when the extension reads them and the file is the one recorded. With the audit's
+    encoder tables too, under the same conditions, the backend is built from them and the merge pairs, as the audit
+    checked it gives the rank file's encoder, and the rank file is not read."""
     if audited.ranks is None or audited.ranks_scheme is None:
-        return None
+        return _json_backend(model_dir, extension)
     config = str(Path(model_dir) / "tokenizer_config.json")
     pairs = _audited_merge_pairs(audited, extension)
     if pairs is not None and (tables := _audited_encoder_tables(audited, extension)) is not None:
@@ -389,6 +390,23 @@ def _audited_backend(model_dir: str, audited: AuditedTokenizer, extension: Modul
             str(ranks), str(pairs), config, audited.ranks_scheme
         )
     return extension.BPETokenizer.from_tiktoken_model(str(ranks), config, audited.ranks_scheme)
+
+
+def _builds_json_backend(extension: ModuleType | None) -> bool:
+    """Whether ``extension`` is a patched build that loads a tokenizer.json with the GIL released and encodes a
+    SentencePiece model on per-thread states with a Rust EOS pass, as gigatoken 0.9.0's own extension does not: its
+    SentencePieceTokenizer has ``_encode_offsets_with_eos``."""
+    return hasattr(extension, "load_hf_json") and hasattr(
+        getattr(extension, "SentencePieceTokenizer", None), "_encode_offsets_with_eos"
+    )
+
+
+def _json_backend(model_dir: str, extension: ModuleType) -> Any | None:
+    """``extension``'s backend from the snapshot's tokenizer.json, where :func:`_builds_json_backend` holds for it;
+    else ``None``, leaving the build to the installed gigatoken."""
+    if not _builds_json_backend(extension):
+        return None
+    return extension.load_hf_json((Path(model_dir) / "tokenizer.json").read_bytes())
 
 
 def _audited_merge_pairs(audited: AuditedTokenizer, extension: ModuleType) -> Path | None:
@@ -415,9 +433,10 @@ def build_audited_gigatoken(
     model_dir: str, audited: AuditedTokenizer, extension: ModuleType | None = None
 ) -> Any | None:
     """gigatoken's encoder of the snapshot in ``model_dir``, if it gives ``audited``'s probe ids; else ``None``.
-    ``extension`` (default: the installed gigatoken's) builds it from the audit's rank file; the patched extension's
-    backend is used bare, as ``gigatoken.Tokenizer`` takes only the installed one's, and has the same ``encode`` and
-    ``encode_batch``."""
+    ``extension`` (default: the installed gigatoken's) builds it from the audit's rank file, or with none from the
+    snapshot's tokenizer.json where the extension is a patched build that does (see :func:`_json_backend`); the patched
+    extension's backend is used bare, as ``gigatoken.Tokenizer`` takes only the installed one's, and has the same
+    ``encode`` and ``encode_batch``."""
     if gigatoken is None:
         return None
     installed = gigatoken.gigatoken_rs
@@ -444,17 +463,22 @@ def _build_audited_gigatoken_counted(model_dir: str, audited: AuditedTokenizer, 
 
 def audited_gigatoken_builds_on_a_thread(audited: AuditedTokenizer) -> bool:
     """Whether :func:`start_audited_gigatoken` builds ``audited``'s encoder on a thread rather than in the caller."""
-    return (
-        gigatoken is not None
-        and bool(audited.ranks)
-        and (load_patched_gigatoken(audited.libraries.get("gigatoken", "")) is not None)
-    )
+    return gigatoken is not None and _thread_build_extension(audited) is not None
+
+
+def _thread_build_extension(audited: AuditedTokenizer) -> ModuleType | None:
+    """The patched extension, where it builds ``audited``'s encoder with the GIL released: from the audit's rank file,
+    or from the snapshot's tokenizer.json where the audit records none and :func:`_builds_json_backend` holds."""
+    patched = load_patched_gigatoken(audited.libraries.get("gigatoken", ""))
+    if patched is None or not (audited.ranks or _builds_json_backend(patched)):
+        return None
+    return patched
 
 
 def start_audited_gigatoken(model_dir: str, audited: AuditedTokenizer) -> Future[Any | None]:
-    """:func:`build_audited_gigatoken`'s encoder as a future. With a recorded rank file and the patched extension,
-    whose build releases the GIL, it builds on a thread while the caller goes on; otherwise it is built here."""
-    patched = load_patched_gigatoken(audited.libraries.get("gigatoken", "")) if audited.ranks else None
+    """:func:`build_audited_gigatoken`'s encoder as a future. Where the patched extension's build releases the GIL (see
+    :func:`_thread_build_extension`), it builds on a thread while the caller goes on; otherwise it is built here."""
+    patched = _thread_build_extension(audited)
     if gigatoken is None or patched is None:
         built: Future[Any | None] = Future()
         built.set_result(build_audited_gigatoken(model_dir, audited))
