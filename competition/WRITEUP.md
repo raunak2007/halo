@@ -16,7 +16,7 @@ We trained a LoRA adapter for it with Halo on Spider train, and measured it only
 training. It now gets 80.01% right and writes a query every time. Most of the gain is better SQL. On the questions the
 base did answer with SQL, seed 0 goes from 73.24% to 80.38%.
 
-The whole project, three training seeds and the evals, ran on Modal in about 5 GPU-hours, for about $25 of credits.
+In total the project used about 5 GPU-hours, about $25 of credits.
 
 ## Method
 
