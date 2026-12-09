@@ -14,6 +14,9 @@ question, and 70.79% of those queries return the right rows. We trained a LoRA a
 train, and measured it only on databases that never appear in training. It now gets 79.33% right, still with a query
 for every question, so the gain is in the SQL itself.
 
+The whole project, three training seeds and the evals, ran on Modal in about 3.5 GPU-hours on B200 and H200, for about
+$30 of credits.
+
 ## Method
 
 1. **Data.** Spider 1.0 train: 7,000 questions over 140 SQLite databases, each with a gold query written by an
@@ -22,26 +25,26 @@ for every question, so the gain is in the SQL itself.
      only.", then a blank line and "Reasoning strength: low."
    - user: the database's `CREATE TABLE` statements, read from its SQLite file, then the question.
    - assistant: the gold query.
-2. Reasoning strength. Glimmer's chat template appends "Reasoning strength: high." to any system turn that names no
+2. **Reasoning strength.** Glimmer's chat template appends "Reasoning strength: high." to any system turn that names no
    level. Our replies carry no reasoning, so the rows name the lowest level themselves, and the eval sends the same
    system turn. Rendered with the pinned template, a row's reply trains as `<|start|>assistant to=user<|message|>`
    followed by the query and `<|eot|>`, and the template adds no second level.
-3. No overlap with the eval. Spider dev's 20 databases are not in train. We drop a train row if its database has an
+3. **No overlap with the eval.** Spider dev's 20 databases are not in train. We drop a train row if its database has an
    eval database's tables and columns (none did). We also drop it if its question plus SQL shares a word 13-gram with a
-   dev item, or is a MinHash near-duplicate of one (Jaccard ≥ 0.7). That drops 71 rows and leaves 6,929.
+   dev item, or is a MinHash near-duplicate of one (Jaccard ≥ 0.7). Together these checks drop 71 rows and leave 6,929.
 4. **Train.** Halo SFT with LoRA, rank 64 and alpha 128, on the seven attention and MLP projections of all 52 decoder
    layers, with loss on the reply only. The vision tower and projector are untouched.
    - lr 1e-4 cosine with 20 warmup steps, 1 epoch, 16 rows a step: 425 steps, 31 minutes on one B200.
-   - One epoch was chosen to keep three training seeds within budget. We fixed these settings before any eval and
+   - We chose one epoch so that three training seeds fit the budget. We fixed these settings before any eval and
      never tuned them.
 5. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 1,024 new tokens) collects each model's
    reply to the 1,034 dev questions from a vLLM server on one H200.
    - The server runs the pinned template and Muse's tool and reasoning parsers. vLLM runs the tuned model as the base
-     plus the adapter (`--enable-lora`), which is exactly what we publish.
+     plus the adapter (`--enable-lora`), so the eval runs the same adapter we publish.
    - `ft/spider_sql/score.py` takes the SQL from each reply the same way for both models: the first fenced block, else
      from the first `SELECT` or `WITH`, cut at the first `;`.
    - It runs the SQL read-only on the question's database with a 30 s cutoff. A reply is correct when its rows equal
-     the gold query's: as a multiset, or in order when the gold query has `ORDER BY`. This is Spider's execution
+     the gold query's: as a multiset, or in order when the gold query has `ORDER BY`. The score is Spider's execution
      accuracy.
 
 ## Results
@@ -50,9 +53,9 @@ for every question, so the gain is in the SQL itself.
 |---|---|---|---|---|---|
 | Spider dev, unseen databases | 1,034 | 70.79 | 79.98 / 78.14 / 79.88 | **79.33** | **+8.54** |
 
-- Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
+- Greedy decoding gives the same answers on every eval seed, so we repeat the training instead: three runs that
   differ only in the seed.
-- Paired per question against the base:
+- We paired each seed with the base question by question:
 
   | Seed | Δ, 95% bootstrap CI, questions fixed / broken |
   |---|---|
@@ -60,8 +63,8 @@ for every question, so the gain is in the SQL itself.
   | 1 | +7.35, [+4.74, +9.86], 136 / 60 |
   | 2 | +9.09, [+6.58, +11.61], 143 / 49 |
 
-- The gain is not format. The base and every tuned model give a query for all 1,034 questions; the tuned queries are
-  right more often.
+- The gain does not come from answer format. The base and every tuned model give a query for all 1,034 questions; the
+  tuned queries are right more often.
 
 ## How to reproduce
 
@@ -112,8 +115,8 @@ prints the execution accuracy on its last line.
     the base plus the adapter. The eval client and execution scoring ran on CPU.
   - Three LoRA SFT runs on one B200 each (`halo:blackwell-1.3.0`): 31 minutes of training plus load and save, about
     $9 a run.
-  - Total: about 3.5 GPU-hours on B200 and H200, about $30 of credits. That includes two seed-1 training attempts a
-    dropped client connection killed, one before training and one at step 168. Seeds 1 and 2 then trained in a deployed
+  - The total in the opening section includes two seed-1 training attempts that a dropped client connection killed,
+    one before training and one at step 168. Seeds 1 and 2 then trained in a deployed
     Modal app (`modal deploy`, then a spawned `run_sft`), which a dropped client cannot cancel.
   - Images: training ran on `halo:blackwell-1.3.0`, and every eval reported here on `halo:vllm-0.32.0-1.3.0`. A first
     base eval on the moving `halo:vllm-0.32.0` tag, which has since been rebuilt past 1.3.0, scored 71.57 and disagrees

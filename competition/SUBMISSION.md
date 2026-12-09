@@ -10,8 +10,10 @@
 
 ## What changed and why
 
-We post-trained Muse Glimmer 30B, Meta's dense agentic model, with Halo LoRA SFT. The task is writing SQLite queries
-for questions about a database it has never seen (Spider text-to-SQL).
+We post-trained Muse Glimmer 30B, Meta's dense agentic model, with Halo LoRA SFT, and its execution accuracy on Spider
+dev rose from 70.79% to 79.33% (+8.54 pt, mean of 3 training seeds). The task is writing SQLite queries for questions
+about a database the model has never seen (Spider text-to-SQL).
+
 1. `ft/spider_sql/prep.py` downloads Spider 1.0. Each training row is a fixed system turn, the database's
    `CREATE TABLE` statements read from its SQLite file plus the question, and the gold query as the reply.
 2. `ft/spider_sql/muse_rows.py` adds `Reasoning strength: low.` to the system turn. Muse Glimmer's template appends
@@ -26,12 +28,13 @@ for questions about a database it has never seen (Spider text-to-SQL).
 5. `ft/spider_sql/score.py` scores by execution: it runs each reply's SQL read-only on the question's database and
    compares its rows with the gold query's.
 
-The claim is generalization to new databases: all 1,034 dev questions are on 20 databases no training row uses.
+The result measures generalization to new databases, because all 1,034 dev questions are on 20 databases that no
+training row uses.
 
 ## Result
 
-Spider dev (1,034 questions), greedy, execution accuracy rises from 70.79% to 79.33% (+8.54 pt). The value is the mean
-of 3 training seeds: 79.98, 78.14 and 79.88 (seeds 0, 1 and 2).
+On Spider dev (1,034 questions) with greedy decoding, the three training seeds score 79.98, 78.14 and 79.88 (seeds 0, 1
+and 2).
 
 | Seed | Tuned | Paired against the base: Δ, 95% CI, tuned only / base only |
 |---|---|---|
@@ -39,10 +42,10 @@ of 3 training seeds: 79.98, 78.14 and 79.88 (seeds 0, 1 and 2).
 | 1 | 78.14 | +7.35, [+4.74, +9.86], 136 / 60 |
 | 2 | 79.88 | +9.09, [+6.58, +11.61], 143 / 49 |
 
-- The gain is not answer format: the base and every tuned model write a query for all 1,034 questions.
+The gain does not come from answer format, since the base and every tuned model write a query for all 1,034 questions.
 
-Conditions: vLLM from `halo:vllm-0.32.0-1.3.0` on one H200, temperature 0, at most 1,024 new tokens, a fixed "reply
-with the query only" system prompt at reasoning strength low, for both models. Training seed 0 is the published
+Both models ran on vLLM from `halo:vllm-0.32.0-1.3.0` on one H200, at temperature 0, at most 1,024 new tokens and
+with a fixed "reply with the query only" system prompt at reasoning strength low. Training seed 0 is the published
 adapter.
 
 ## How to reproduce
