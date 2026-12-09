@@ -1,0 +1,57 @@
+# ft-inkling: Inkling-2-Mini LoRA on Spider train (text-to-SQL), one H200, EP1. From
+# examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml: from_pretrained dequantizes the release's NVFP4/MXFP8 experts to
+# bf16 (a 52.8 GB model), the experts stay frozen and LoRA trains the text tower's attention, the only Inkling adapter
+# vLLM serves over the release (qkvr, wo_ud).
+# Data: ft.spider_sql.effort_rows writes sft_effort_none.jsonl, Spider's SFT rows with reasoning_effort "none", so each
+# row renders "Thinking effort level: 0" where the eval's server writes it (--default-chat-template-kwargs).
+# Launch: modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-inkling2-mini-spider-lora.yaml --tag inkling-spider \
+#   --gpu H200 --memory 120 --post "python /ftcode/ft/engine_adapter.py --adapter /ft/runs/inkling-spider/final ..."
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+model_revision: fcd43a4241eb71e9f56f5f4d4bb125438cc613d9
+pad_token: "<|endoftext|>"  # the release's tokenizer names no pad (nor eos) token, and packed rows still pad the tail
+moe_balancing: none  # the experts are frozen, so there is no routing to balance
+
+# --- LoRA (the text tower's attention; the vision tower's also names q/k/v_proj) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+# --- Dataset ---
+dataset:
+- /ft/data/spider_sql/sft_effort_none.jsonl
+conversation_field: messages
+reasoning_effort_field: reasoning_effort
+assistant_message_template: "<|message_model|>"  # the release's chat template opens each assistant turn with it
+test_size: 0.02
+
+# --- Sequence (packed rows, each document kept apart by inkling2_relative_flex and the convolution patches) ---
+packing: true
+max_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 2        # 2 packed rows of up to 8,192 tokens a step
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+# --- Optimizer & LR ---
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 20
+num_train_epochs: 2.0
+max_grad_norm: 1.0
+seed: 0
+
+# --- Checkpointing & eval ---
+output_dir: checkpoints/sft-inkling2-mini-spider-lora
+eval_strategy: epoch
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+logging_steps: 5
+logging_first_step: true
+report_to: none
