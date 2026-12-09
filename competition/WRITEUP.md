@@ -33,7 +33,7 @@ answer format: on the questions the base did answer with SQL, seed 0 goes from 7
    relative position bias and o) in all 24 layers, with loss on the reply only. The 128 experts, the router and the
    vision tower are frozen.
    - One H200 holds the release dequantized to bf16. Rows are packed to 8,192 tokens, two packed rows a step, for 2
-     epochs at lr 1e-4 cosine.
+     epochs (528 steps) at lr 1e-4 cosine.
    - We fixed these settings before any eval and never tuned them.
 5. **Serve.** vLLM refuses bf16 expert weights for Inkling 2, so a merged model cannot serve. The adapter is served on
    the release instead, over its NVFP4/MXFP8 experts. Halo saves the adapter under its own module names, and

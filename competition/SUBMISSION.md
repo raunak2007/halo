@@ -21,7 +21,7 @@ writing SQLite queries for questions about a database it has never seen (Spider 
    question plus SQL with a dev item, leaving 6,929 rows.
 4. `ft/spider_sql/sft-inkling2-mini-spider-lora.yaml` trains a rank-32 LoRA on the text tower's attention in all 24
    layers. The experts, router and vision tower stay frozen. It runs on one H200 over the release dequantized to bf16,
-   for 2 epochs of rows packed to 8,192 tokens.
+   for 2 epochs of rows packed to 8,192 tokens (528 steps).
 5. vLLM refuses bf16 expert weights for Inkling 2, so no merged model can serve. `ft/engine_adapter.py` converts the
    adapter to the release's hub module names, and vLLM serves it on the release for the eval. That converted adapter
    is the published checkpoint.
