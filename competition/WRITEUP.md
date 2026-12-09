@@ -1,4 +1,4 @@
-# Ministral 3 8B learns SQL for databases it has never seen: 63.6% → <mean>% on Spider dev
+# Ministral 3 8B learns SQL for databases it has never seen: 63.6% → 77.44% on Spider dev
 
 Team lead: @raunak2007
 Track: ft-mistral (mistralai/Ministral-3-8B-Instruct-2512-BF16)
@@ -11,7 +11,7 @@ Training data: https://huggingface.co/datasets/raunak2007/ministral3-8b-spider-s
 People ask questions of databases all day, and an 8B model that can turn a question into a correct SQL query is small
 enough to run next to the data. Out of the box, Ministral 3 8B writes a query for every question we give it, but only
 63.6% of those queries return the right rows. We trained it with Halo on Spider, the standard text-to-SQL benchmark,
-and measured it only on databases that never appear in training. It now gets <mean>% right (mean of 3 training seeds).
+and measured it only on databases that never appear in training. It now gets 77.44% right (mean of 3 training seeds).
 
 ## Method
 
@@ -40,12 +40,12 @@ and measured it only on databases that never appear in training. It now gets <me
 
 | Eval set | Questions | Base | Tuned (seeds 0 / 1 / 2) | Mean | Δ |
 |---|---|---|---|---|---|
-| Spider dev, unseen databases | 1,034 | 63.64 | 76.50 / 78.05 / <seed2> | **<mean>** | **+<delta>** |
+| Spider dev, unseen databases | 1,034 | 63.64 | 76.50 / 78.05 / 77.76 | **77.44** | **+13.80** |
 
 - Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
   differ only in the seed.
 - Paired per question, seed 0 against the base: the tuned model alone gets 202 questions right and the base alone 69.
-  The gain is +12.86 pt with a 95% bootstrap CI of [+9.86, +15.86]. Seed 1: +14.41 pt, CI [+11.41, +17.41], tuned-only/base-only 213/64. Seed 2: <seed2 paired>.
+  The gain is +12.86 pt with a 95% bootstrap CI of [+9.86, +15.86]. Seed 1: +14.41 pt, CI [+11.41, +17.41], tuned-only/base-only 213/64. Seed 2: +14.12 pt, CI [+11.22, +17.02], tuned-only/base-only 207/61.
 - The gain is not answer format. Both models give a query for all 1,034 questions; the base's queries are
   just wrong more often.
 - Held-out loss on a 2% split (139 rows) fell from 0.295 after epoch 1 to 0.258 after epoch 2 (seed 1: 0.291 to
@@ -106,4 +106,4 @@ execution accuracy on its last line.
   - vLLM serving for the base and tuned evals: `halo:vllm-0.32.0`, one H100 each, about 6 minutes per eval job
     including the weight load. The eval client and execution scoring ran on CPU.
   - Three LoRA SFT runs plus adapter merges on one H100 each (`halo:hopper`), about 45 minutes per run.
-  - Total: <GPU-hours> GPU-hours, <$> of credits.
+  - Total: about 2.7 GPU-hours, about $11 of credits.
