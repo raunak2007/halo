@@ -36,3 +36,11 @@ the `tokenizer.json` build takes about 0.5 s, checking that each merge joins its
 with no rank scheme, records one only after the encoder built back from it has the `tokenizer.json` build's seed state,
 writes the same file again and gives the tokenizer's ids on every audited text. This branch's is Inkling 2 Small's; it
 is derived from that tokenizer's files (Apache-2.0).
+
+## Licence of the shipped file
+
+`2bc637083e400441900c65625c532d5d9b75390079eab128aa31128af1ba1e51.bpe` is derived from the `tokenizer.json` of
+[thinkingmachines/Inkling-2-Small](https://huggingface.co/thinkingmachines/Inkling-2-Small) (revision
+`885d78bfca61a7e9a498e33cfa7ad35850533b8c`), licensed under the Apache License 2.0. It holds that tokenizer's
+vocabulary and merges in a different layout, written by `scripts/before_training/audit_tokenizer.py`; no other part of
+the model is included.
