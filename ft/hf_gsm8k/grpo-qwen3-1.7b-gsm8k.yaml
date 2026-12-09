@@ -1,0 +1,66 @@
+# ft-hf, second stage or alternative to RFT: online GRPO for Qwen3-1.7B on the deduped GSM8K-train prompts, on a
+# 2-GPU Docker host (vLLM server on GPU 0, trainer on GPU 1); Modal cannot run the two images side by side with NCCL
+# between them, which this trainer needs. Same system prompt (/no_think) and \boxed{} reward as the eval.
+# Launch: vllm-server with --weight-transfer-config '{"backend":"nccl"}' (GPU 0), then
+#   CUDA_VISIBLE_DEVICES=1 torchrun --nproc_per_node=1 scripts/training/grpo/online.py <this config>
+# To continue from the RFT model, set model_name_or_path to its final directory and serve that directory.
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3-1.7B
+model_revision: 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+attn_implementation: flash_attention_2
+
+# --- Dataset ---
+dataset: data/hf_gsm8k/train_prompts.jsonl   # ft/hf_gsm8k/prep.py output; answer is the bare number
+test_size: 0.01
+prompt_field: question
+answer_field: answer
+system_prompt: "Solve the problem step by step and put your final numeric answer in \\boxed{}. /no_think"
+
+# --- Rewards ---
+rewards:
+  - source: accuracy   # the last \boxed{} equals the answer
+
+# --- GRPO Hyperparameters ---
+beta: 0.0
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: group
+num_generations: 8
+temperature: 1.0
+loss_type: grpo
+
+# --- Training ---
+per_device_train_batch_size: 8
+per_device_eval_batch_size: 8
+gradient_accumulation_steps: 4
+num_train_epochs: 1.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-06
+lr_scheduler_type: constant
+warmup_steps: 10
+max_prompt_length: 384
+max_completion_length: 768
+seed: 0
+
+# --- vLLM Generation ---
+use_vllm: true
+vllm_mode: server
+vllm_server_host: 127.0.0.1
+
+# --- Output ---
+output_dir: checkpoints/online-grpo-qwen3-1.7b-gsm8k
+save_strategy: steps
+save_steps: 100
+save_total_limit: 2
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: []
+
+# --- Data ---
+use_peft: false

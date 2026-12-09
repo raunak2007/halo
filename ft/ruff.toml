@@ -1,0 +1,5 @@
+# ft/ holds CLIs whose printed lines (DEDUPE, RFT, FTEVAL) are their interface, as scripts/ does.
+extend = "../pyproject.toml"
+
+[lint.extend-per-file-ignores]
+"**/*.py" = ["T20"]

@@ -1,45 +1,65 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: ft-hf
+- Model: Qwen/Qwen3-1.7B
+- Best-use tracks: modal
+- Team lead: @raunak2007
+- Branch of the public fork that holds the final code: ft-hf
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We post-trained Qwen3-1.7B in non-thinking mode with Halo SFT on its own correct solutions to GSM8K training questions
+(rejection-sampling fine-tuning).
+1. `ft/hf_gsm8k/prep.py` builds the data. `ft/dedupe.py` drops every training question that shares a word 13-gram
+   with, or is a MinHash near-duplicate (Jaccard ≥ 0.7) of, an item of GSM8K test, GSM-Symbolic main, or the GSM8K
+   questions GSM-Symbolic was made from.
+2. The base model sampled 8 answers per remaining question on Modal.
+3. `ft/rft_build.py` kept correct, untruncated answers to questions solved sometimes but not always: 3,715 rows from
+   1,936 questions.
+4. `ft/hf_gsm8k/sft-qwen3-1.7b-rft.yaml` fine-tunes the full model on them for 2 epochs.
+
+The claim is generalization: the headline eval is GSM-Symbolic, fresh variants of the GSM8K test questions with new
+names and numbers, which the model never saw.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+GSM-Symbolic main (5,000 items), greedy, success@1: **74.60% → 78.38%** (+3.78 pt). The value is the mean of 3
+training seeds: 78.74, 77.64 and 78.76 (seeds 0, 1 and 2).
+- Paired per problem, seed 0 against the base: 95% bootstrap CI [+3.02, +5.26] pt.
+- Exact McNemar p = 6.8e-13. Seeds 1 and 2 give p = 4.5e-7 and 1.2e-12.
+
+Guard, GSM8K test (1,319 items): 80.82% → 82.56 / 83.09 / 82.11 (mean 82.59%, +1.77 pt), with McNemar p = 0.075,
+0.020 and 0.23.
+
+Conditions: one H100, vLLM from `halo:vllm-0.32.0`, temperature 0, at most 1,024 new tokens, `\boxed{}` system prompt
+with `/no_think`. Training seed 0 is the published model.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python scripts/training/sft.py ft/hf_gsm8k/sft-qwen3-1.7b-rft.yaml --output_dir=/ft/runs/hf-gsm8k-rft/train --report_to=none
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+This needs one H100 and takes about 4 minutes, 107 s of it training. The full pipeline, from data prep through RFT
+sampling, SFT and eval, runs on Modal through `ft/modal_eval.py` (`competition/FT-PIPELINE.md`). The eval command in
+the manifest scores any model a vLLM server serves as `ftmodel`.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+<!-- To fill: the same entries as builds_on. Ask the team; candidates are RFT (Yuan et al., 2023) and STaR
+(Zelikman et al., 2022) as the method, plus GSM8K and GSM-Symbolic as data. -->
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+- Only English grade-school arithmetic in non-thinking mode was tested. Thinking mode, other tasks and general
+  benchmarks were not.
+- The GSM8K test gain is small: the paired test clears p < 0.05 for one seed of three.
+- There was one RFT round, sampled from the base model.
 
 ## Acknowledgment
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @raunak2007, 2026-12-01
