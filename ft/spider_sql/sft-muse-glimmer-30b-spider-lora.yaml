@@ -1,0 +1,63 @@
+# ft-meta: Muse Glimmer 30B (dense muse_glimmer composite; text rows never reach the vision tower) LoRA on Spider train
+# (text-to-SQL), one B200: the shipped examples/sft/muse_glimmer/muse-glimmer-30b-ultrachat-lora.yaml with the Spider
+# rows. The adapter is served on the base by vLLM (--enable-lora; agent-docs/models/muse-glimmer.md#status), so no
+# 60 GB merge is written.
+# Data: ft/spider_sql/prep.py's rows (Spider train, deduped against Spider dev) with the Muse system turn
+# (ft/spider_sql/muse_rows.py: the shared instruction plus "Reasoning strength: low.", which the eval sends too).
+# Launch: FT_TRAINER_IMAGE=public.ecr.aws/whitecircle/halo:blackwell-1.3.0 modal run ft/modal_eval.py::sft \
+#   --config ft/spider_sql/sft-muse-glimmer-30b-spider-lora.yaml --tag muse-spider-s0 --gpu B200 --memory 131072
+
+# --- Model ---
+model_name_or_path: meta-models/Muse-Glimmer-30B
+model_revision: 1297fd7dfeac4598948a5d15886968435c81c2b7
+use_liger_kernel: false               # the family's Liger spec fuses only the loss until a GPU row checks the rest
+
+# --- Dataset ---
+dataset:
+- /ft/data/spider_sql/sft_muse.jsonl
+conversation_field: messages
+test_size: 0.02
+
+# --- LoRA: the language model's seven projections only (a name list would also adapt the tower and the gates) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(original_attention\.)?(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training: 16 rows a step, about 430 steps in the one epoch ---
+per_device_train_batch_size: 8
+per_device_eval_batch_size: 8
+gradient_accumulation_steps: 2
+num_train_epochs: 1.0                 # one epoch keeps three seeds inside the budget; ft-mistral's 8B took two
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 20
+max_grad_norm: 1.0                    # single-row bf16 gradients are noisy on this family (doc); clip as shipped
+seed: 0
+
+# --- Sequence Length & Packing ---
+max_length: 4096
+packing: false
+
+# --- Output ---
+output_dir: checkpoints/sft-muse-glimmer-30b-spider-lora
+eval_strategy: epoch
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+report_to: none
+
+# --- Tokens & chat template ---
+# Pinned and served alike (vLLM --chat-template): renders a row the same on any day; a system turn that states a
+# reasoning strength gets no second one from the template.
+chat_template: jinja-templates/muse-glimmer/muse-glimmer-reasoning-effort.jinja
+force_chat_template: true
+# Every assistant segment opens with it; the model writes " to=user" after it, and a turn ends at <|eot|>.
+assistant_message_template: "<|start|>assistant"

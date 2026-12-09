@@ -1,45 +1,75 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: ft-meta
+- Model: meta-models/Muse-Glimmer-30B
+- Best-use tracks: modal
+- Team lead: @raunak2007
+- Branch of the public fork that holds the final code: ft-meta
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We post-trained Muse Glimmer 30B, Meta's dense agentic model, with Halo LoRA SFT. The task is writing SQLite queries
+for questions about a database it has never seen (Spider text-to-SQL).
+1. `ft/spider_sql/prep.py` downloads Spider 1.0. Each training row is a fixed system turn, the database's
+   `CREATE TABLE` statements read from its SQLite file plus the question, and the gold query as the reply.
+2. `ft/spider_sql/muse_rows.py` adds `Reasoning strength: low.` to the system turn. Muse Glimmer's template appends
+   `high` to a system turn that names no level, and the replies we train on carry no reasoning. The eval sends the
+   same text.
+3. Spider's dev databases are disjoint from train by design. We also check that no train database shares an eval
+   database's tables and columns (0 dropped). `ft/dedupe.py` drops the 71 train rows that share a word 13-gram of
+   question plus SQL with a dev item, leaving 6,929 rows.
+4. `ft/spider_sql/sft-muse-glimmer-30b-spider-lora.yaml` trains a rank-64 LoRA on the language model's seven attention
+   and MLP projections. The vision tower is untouched. It runs on one B200 for 1 epoch: 425 steps, 31 minutes. The
+   adapter is the published checkpoint, and vLLM serves it on the base for the eval.
+5. `ft/spider_sql/score.py` scores by execution: it runs each reply's SQL read-only on the question's database and
+   compares its rows with the gold query's.
+
+The claim is generalization to new databases: all 1,034 dev questions are on 20 databases no training row uses.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Spider dev (1,034 questions), greedy, execution accuracy rises from <base-p>% to <mean>% (+<delta> pt). The value is the mean
+of 3 training seeds: 79.98, <seed1> and <seed2> (seeds 0, 1 and 2).
+
+| Seed | Tuned | Paired against the base: Δ, 95% CI, tuned only / base only |
+|---|---|---|
+| 0 | 79.98 | <s0 paired> |
+| 1 | <seed1> | <s1 paired> |
+| 2 | <seed2> | <s2 paired> |
+
+- The gain is not answer format: the base and every tuned model write a query for all 1,034 questions.
+
+Conditions: vLLM from `halo:vllm-0.32.0-1.3.0` on one H200, temperature 0, at most 1,024 new tokens, a fixed "reply
+with the query only" system prompt at reasoning strength low, for both models. Training seed 0 is the published
+adapter.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python scripts/training/sft.py ft/spider_sql/sft-muse-glimmer-30b-spider-lora.yaml --output_dir=/ft/runs/muse-spider-s0/train --report_to=none
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+This needs one B200 (`halo:blackwell-1.3.0`) and the prepared rows at `/ft/data/spider_sql/sft_muse.jsonl`. To make
+them, run `python -m ft.spider_sql.prep --out /ft/data/spider_sql` and then `python -m ft.spider_sql.muse_rows --out
+/ft/data/spider_sql`, or use the published dataset. The full pipeline, from prep through SFT and eval, runs on Modal
+through `ft/modal_eval.py` (`competition/FT-PIPELINE.md`). The eval command in the manifest scores any model a vLLM
+server serves as `ftmodel`. The manifest's notes give the base and base-plus-adapter server lines. The command prints
+the execution accuracy on its last line.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+- Spider 1.0 (Yu et al., 2018), CC BY-SA 4.0: training and eval data.
+- LoRA (Hu et al., 2021), through Halo's PEFT path.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+- Only Spider dev was tested: English questions over small SQLite databases, one query per question.
+- Spider dev has been public since 2018, so both models may have seen it. No newer out-of-distribution set was run.
+- Measured at reasoning strength low only. The tuned model answers with SQL alone; general chat, tool use, agentic
+  tasks and image input were not evaluated after training.
 
 ## Acknowledgment
 
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
-
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @raunak2007, 2026-12-01
