@@ -89,9 +89,10 @@ def test_a_local_parquet_file_is_read_once_until_it_changes(tmp_path, monkeypatc
     monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / "cache"))
     path = tmp_path / "rows.parquet"
     Dataset.from_list(ROWS).to_parquet(str(path))
+    # Counts row-group decodes: every load opens the file's footer, to see whether a bake's encode can start on it.
     reads = []
-    original = pq.ParquetFile
-    monkeypatch.setattr(loading.pq, "ParquetFile", lambda *a, **k: reads.append(a) or original(*a, **k))
+    original = loading._read_row_group
+    monkeypatch.setattr(loading, "_read_row_group", lambda *a, **k: reads.append(a[0]) or original(*a, **k))
     assert load_dataset_from_source(str(path))["train"]["label"] == [0, 1, 2]
     assert load_dataset_from_source(str(path))["train"]["label"] == [0, 1, 2]
     assert len(reads) == 1
