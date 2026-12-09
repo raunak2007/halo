@@ -7,7 +7,7 @@
 # are. Section 7 also says which submission is judged.
 #
 # You submit by pushing your final code, with this file filled in, to your public fork before the cutoff,
-# Dec 10, 11:59 PM CET. Pull requests are not submissions, and nothing replies when you push. The judges
+# Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). Pull requests are not submissions, and nothing replies when you push. The judges
 # rerun and measure your submission after the cutoff.
 #
 # Nothing checks this file before then. Keep to the fields below and to the type of each value: a key this
@@ -23,23 +23,23 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-mistral"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: 'Ministral 3 8B LoRA-tuned with Halo on Spider writes SQL that runs correctly on 76.5% of unseen-database questions, up from 63.6%'
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: 'LoRA SFT (r 64, alpha 128, attention and MLP projections of the language model) of mistralai/Ministral-3-8B-Instruct-2512-BF16 with Halo on Spider 1.0 train for text-to-SQL. Each row is a fixed system turn, the database''s CREATE TABLE statements read from its SQLite file plus the question, and the gold query as the reply. Spider''s dev databases are disjoint from train by design; we also checked that no train database shares an eval database''s tables and columns (0 dropped) and dropped 71 of 7,000 train rows that share a word 13-gram of question plus SQL with a Spider dev item (ft/dedupe.py), leaving 6,929 rows. 2 epochs, lr 1e-4 cosine, 16 rows a step (850 steps, 39 min on one H100), then the adapter is merged into the base. Scored by execution accuracy on Spider dev (1,034 questions over 20 databases no training row uses): the reply''s SQL is run read-only and its rows compared with the gold query''s. Greedy, 63.64% -> 76.50% for training seed 0 (+12.86 pt, paired 95% bootstrap CI [9.86, 15.86]; 202 questions fixed, 69 broken), mean of 3 seeds <mean>. Code: ft/ (shared harness: dedupe, Modal eval and SFT entrypoints, paired test) and ft/spider_sql/ (Spider prep, prompts, execution scoring, recipe).'
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
@@ -54,11 +54,11 @@ base_commit: ""
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: 'python scripts/training/sft.py ft/spider_sql/sft-ministral3-8b-spider-lora.yaml --output_dir=/ft/runs/mistral-spider/train --report_to=none'       # ONE command that reproduces your result
+  config: "ft/spider_sql/sft-ministral3-8b-spider-lora.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 45     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,18 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "Spider dev execution accuracy (greedy)"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "% of 1,034 questions"
+  baseline: 63.64    # headline number WITHOUT your change (base commit, or the base model)
+  value: <mean>       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 0
+  conditions: 'value is the mean over 3 training seeds (0, 1, 2; recipe and data otherwise identical): 76.50 / <seed1> / <seed2>. The base is one greedy run. Eval: Halo eval_env.py exam_qa with one turn, temperature 0, top_p 1, max 512 new tokens, system prompt "You write one SQLite query that answers the question over the database below. Reply with the query only.", vLLM from halo:vllm-0.32.0 on one H100 (max model length 8192), base and tuned model served under one name. exam_qa''s own reward is not the metric: ft/spider_sql/score.py takes each final reply''s SQL (first fenced block, else from the first SELECT or WITH, cut at the first ;), runs it read-only on the question''s Spider database with a 30 s cutoff, and counts it correct when its rows equal the gold query''s as a multiset (in order when the gold query has ORDER BY). The base and tuned model both produce a query for all 1,034 questions (no_query 0), so the gain is not answer format. Greedy makes the eval seeds identical, so the repeats are training seeds. Paired per question, seed 0 vs base: +12.86 pt, 95% bootstrap CI [9.86, 15.86], tuned-only/base-only 202/69 (seed 1: <seed1 paired>; seed 2: <seed2 paired>).'    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: [{label: "Spider dev, training seed 0", baseline: 63.64, value: 76.50}, {label: "Spider dev, training seed 1", baseline: 63.64, value: <seed1>}, {label: "Spider dev, training seed 2", baseline: 63.64, value: <seed2>}]        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,15 +102,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/raunak2007/ministral3-8b-spider-sql"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
+  recipe: "ft/spider_sql/sft-ministral3-8b-spider-lora.yaml"            # path of the Halo config you trained with
+  command: 'python scripts/training/sft.py ft/spider_sql/sft-ministral3-8b-spider-lora.yaml --output_dir=/ft/runs/mistral-spider/train --report_to=none'           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/raunak2007/ministral3-8b-spider-sql-data"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "ft/spider_sql/prep.py, ft/spider_sql/spider.py, ft/dedupe.py"      # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  eval_command: 'python -m ft.spider_sql.prep --out /tmp/spider_sql && python scripts/environments/inference/eval_env.py --env_type exam_qa --dataset /tmp/spider_sql/eval/spider_dev.jsonl --split train --prompt_field question --answer_field answer --id_field id --num_examples 0 --num_samples 1 --max_workers 128 --max_turns 1 --temperature 0.0 --top_p 1.0 --max_tokens 512 --env_kwargs ''{"system_prompt": "You write one SQLite query that answers the question over the database below. Reply with the query only."}'' --base_url http://localhost:8000/v1 --model ftmodel --output_path /tmp/spider_sql/eval.json --save_trajectories /tmp/spider_sql/eval.trajectories.jsonl && python -m ft.spider_sql.score --eval /tmp/spider_sql/eval/spider_dev.jsonl --db-dir /tmp/spider_sql/spider/database --trajectories /tmp/spider_sql/eval.trajectories.jsonl'      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: 'Spider 1.0 dev (dev.json and its 20 SQLite databases) from the official spider_data.zip (sha256 00636695dabed6b5f4b8328a16b13e069a2f16591d5efcce57660669c85b121b), which ft/spider_sql/prep.py downloads from the Spider authors'' Google Drive link and the eval command runs; Spider is CC BY-SA 4.0. The prepared dev rows (schema plus question, gold SQL as answer) are also in the dataset repo''s eval split.'         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -120,8 +120,8 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
+  used: 'Modal: everything that ran on a GPU or touched the data. Spider prep and dedupe (CPU, halo:hopper), vLLM serving for the base and tuned evals (halo:vllm-0.32.0, one H100 each, about 6 min per eval job including the weight load) with the eval client and execution scoring on CPU, and the 3 LoRA SFT runs plus adapter merges (halo:hopper, one H100, about 45 min each), through ft/modal_eval.py. About <GPU-hours> H100-hours in all, about <$> of Modal credits'          # which partner platforms you used, and for what
+  url: "https://huggingface.co/raunak2007/ministral3-8b-spider-sql"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -149,17 +149,17 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+builds_on: ["Spider 1.0: Yu et al. 2018, Spider: A Large-Scale Human-Labeled Dataset for Complex and Cross-Domain Semantic Parsing and Text-to-SQL Task, https://arxiv.org/abs/1809.08887 (training and eval data, CC BY-SA 4.0)", "LoRA: Hu et al. 2021, https://arxiv.org/abs/2106.09685 (method; Halo's PEFT path)"]       # anyone else's published work you reused. You only get credit for what you add on top.
+writeup: "https://huggingface.co/spaces/raunak2007/halo-spider-sql"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: 'eval_command scores whatever a vLLM server at localhost:8000 serves as ftmodel. Start it from public.ecr.aws/whitecircle/halo:vllm-0.32.0 with `vllm serve <model> --served-model-name ftmodel --max-model-len 8192 --seed 0`, where <model> is mistralai/Ministral-3-8B-Instruct-2512-BF16 at revision fb3313d27dd71163eb24636a1845883489b542f2 (base) or raunak2007/ministral3-8b-spider-sql (ours, the merged model). The metric is the SPIDER_EX line''s execution_accuracy that the last step prints (also written to /tmp/spider_sql/execution_summary.json); exam_qa''s success@1 above it is a string match and not the metric. If Google Drive refuses the automated download, fetch spider_data.zip by hand from yale-lily.github.io/spider and add --spider-zip <path> to the prep. The same runs on Modal: modal run ft/modal_eval.py::main --model <model> --dataset /ft/data/spider_sql/eval/spider_dev.jsonl --system-prompt "<the prompt above>" --max-tokens 512 --max-model-len 8192 --tag <tag> --save-trajectories --post "python /ftcode/ft/spider_sql/score.py ...", in competition/FT-PIPELINE.md. The recipe reads /ft/data/spider_sql/sft.jsonl, the file published as the training dataset. Training: modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-ministral3-8b-spider-lora.yaml --tag mistral-spider --merge (seed 0, published) and --overrides "--seed=1" / "--seed=2". lr 1e-4, 2 epochs and r 64 were set before any eval and never tuned; held-out loss (2% split) was 0.258 after epoch 1 and 0.295 after epoch 2, and the published model is the epoch-2 one.'           # free form: anything else the judges should know
+limitations: 'Tested on Spider dev only: English questions over small SQLite databases, one query per question, no multi-turn and no dialect other than SQLite. Spider dev has been public since 2018, so both models may have seen it; the train and dev databases are disjoint, but no newer out-of-distribution set (for example BIRD) was run. The tuned model is trained to reply with SQL only, so it no longer explains its queries, and general chat, instruction following and the vision tower were not evaluated, so a regression there is possible. Held-out loss rose slightly in epoch 2 (0.258 -> 0.295) while execution accuracy was only measured for the final model.'     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "mistralai/Ministral-3-8B-Instruct-2512-BF16"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}

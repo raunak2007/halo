@@ -1,0 +1,56 @@
+# ft-mistral: Ministral 3 8B LoRA on Spider train (text-to-SQL), one H100. Adapters on the language model's
+# projections, as the 14B LoRA recipe (examples/sft/ministral3/ministral3-14b-ultrachat-lora.yaml) sets them.
+# Data: ft/spider_sql/prep.py (Spider train, deduped against Spider dev). Every row carries the fixed system turn the
+# eval sends, which also keeps the hub template from inserting its dated default system prompt.
+# Launch: modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-ministral3-8b-spider-lora.yaml --tag mistral-spider
+#   (inside: python scripts/training/sft.py <this config> --output_dir=/ft/runs/<tag>/train --report_to=none)
+
+# --- Model ---
+model_name_or_path: mistralai/Ministral-3-8B-Instruct-2512-BF16
+model_revision: fb3313d27dd71163eb24636a1845883489b542f2
+use_liger_kernel: false               # Liger has no applier for this class
+
+# --- Dataset ---
+dataset:
+- /ft/data/spider_sql/sft.jsonl
+conversation_field: messages
+test_size: 0.02
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+per_device_train_batch_size: 8
+per_device_eval_batch_size: 8
+gradient_accumulation_steps: 2        # 16 rows a step, about 860 steps over 2 epochs
+num_train_epochs: 2.0
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 20
+max_grad_norm: 1.0
+seed: 0
+
+# --- Sequence Length & Packing ---
+max_length: 4096
+packing: false                        # off on ministral3 until packed documents are shown to stay apart
+
+# --- Output ---
+output_dir: checkpoints/sft-ministral3-8b-spider-lora
+eval_strategy: epoch
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 5
+logging_first_step: true
+report_to: none
+
+# --- Tokens & chat template ---
+assistant_message_template: "[/INST]"
