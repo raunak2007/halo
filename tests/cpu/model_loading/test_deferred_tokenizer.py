@@ -151,6 +151,9 @@ def test_a_bake_off_the_audited_path_loads_the_tokenizer(snapshot, audited, data
 
 
 def test_an_encoder_off_the_audit_loads_the_tokenizer(snapshot, audited, monkeypatch):
+    """Built here, by the installed gigatoken (no patched build to put it on a thread), the encoder is checked before
+    the load returns."""
+    monkeypatch.setattr(tb, "load_patched_gigatoken", lambda version: None)
     monkeypatch.setattr(dt.AuditedTokenizer, "matches_probe_ids", lambda self, ids: False)
     assert type(tool.load_tokenizer(_config(snapshot))) is not dt.DeferredTokenizer
 
@@ -412,6 +415,22 @@ def test_a_ranked_audit_builds_on_a_thread_and_bakes_the_loaded_tokenizers_rows(
 def test_a_thread_built_encoder_off_the_audit_leaves_the_bake_to_the_loaded_tokenizer(
     snapshot, ranked, dataset, monkeypatch
 ):
+    monkeypatch.setattr(dt.AuditedTokenizer, "matches_probe_ids", lambda self, ids: False)
+    deferred = tool.load_tokenizer(_config(snapshot))
+    assert type(deferred) is dt.DeferredTokenizer and deferred.native_encoder() is None
+    rows = tokenize_dataset(dataset, deferred, _config(snapshot), "train")
+    assert deferred._loaded is not None
+    expected = tokenize_dataset(dataset, AutoTokenizer.from_pretrained(snapshot), _config(snapshot), "train")
+    assert rows["input_ids"] == expected["input_ids"]
+
+
+@needs_patched_extension
+def test_a_rank_less_thread_built_encoder_off_the_audit_leaves_the_bake_to_the_loaded_tokenizer(
+    snapshot, audited, dataset, monkeypatch
+):
+    """Built on a thread from the tokenizer.json, the encoder is checked after the load returns: the stand-in then
+    has none, and the bake loads the tokenizer."""
+    assert tb.audited_gigatoken_builds_on_a_thread(audited)
     monkeypatch.setattr(dt.AuditedTokenizer, "matches_probe_ids", lambda self, ids: False)
     deferred = tool.load_tokenizer(_config(snapshot))
     assert type(deferred) is dt.DeferredTokenizer and deferred.native_encoder() is None
