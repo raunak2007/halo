@@ -1,4 +1,4 @@
-# Inkling-2-Mini writes correct SQL for <mean>% of questions on unseen Spider databases, up from 71.47%
+# Inkling-2-Mini writes correct SQL for 80.01% of questions on unseen Spider databases, up from 71.47%
 
 Team lead: @raunak2007
 Track: ft-inkling (thinkingmachines/Inkling-2-Mini)
@@ -12,7 +12,7 @@ Inkling-2-Mini is Thinking Machines' looped mixture-of-experts model: 26B parame
 layers run three times per token. We asked it to write one SQLite query for each Spider dev question, at the lowest
 reasoning effort. Out of the box, 71.47% of its queries return the right rows, and for 25 questions it gives no query
 at all. We trained a LoRA adapter for it with Halo on Spider train, and measured it only on databases that never
-appear in training. It now gets <mean>% right and writes a query every time. Most of the gain is better SQL, not
+appear in training. It now gets 80.01% right and writes a query every time. Most of the gain is better SQL, not
 answer format: on the questions the base did answer with SQL, seed 0 goes from 73.24% to 80.38%.
 
 ## Method
@@ -54,7 +54,7 @@ answer format: on the questions the base did answer with SQL, seed 0 goes from 7
 
 | Eval set | Questions | Base | Tuned (seeds 0 / 1 / 2) | Mean | Δ |
 |---|---|---|---|---|---|
-| Spider dev, unseen databases | 1,034 | 71.47 | 79.98 / <seed1> / <seed2> | **<mean>** | **+<delta>** |
+| Spider dev, unseen databases | 1,034 | 71.47 | 79.98 / 79.30 / 80.75 | **80.01** | **+8.54** |
 
 - Greedy decoding gives the same answers on every eval seed, so we repeat the **training** instead: three runs that
   differ only in the seed.
@@ -63,16 +63,16 @@ answer format: on the questions the base did answer with SQL, seed 0 goes from 7
   | Seed | Δ, 95% bootstrap CI, questions fixed / broken |
   |---|---|
   | 0 | +8.51, [+5.80, +11.22], 148 / 60 |
-  | 1 | <s1 paired> |
-  | 2 | <s2 paired> |
+  | 1 | +7.83, [+5.03, +10.64], 156 / 75 |
+  | 2 | +9.28, [+6.67, +11.99], 157 / 61 |
 
 - How much is format? The base gave no query for 25 questions, and every tuned model gives one for all 1,034.
 
   | Seed | The 1,009 the base answered with SQL (base 73.24%) | The 25 it did not |
   |---|---|---|
-  | 0 | 80.38%, +7.14, CI [+4.46, +9.71] | 16 right, 1.55 pt |
-  | 1 | <s1 split> | |
-  | 2 | <s2 split> | |
+  | 0 | 80.38%, +7.14, CI [+4.46, +9.81] | 16 right, 1.55 pt |
+  | 1 | 79.78%, +6.54, CI [+3.77, +9.51] | 15 right, 1.45 pt |
+  | 2 | 81.27%, +8.03, CI [+5.45, +10.80] | 15 right, 1.45 pt |
 
   About 1.5 of the points come from questions the base left without SQL. The rest is better SQL where both models
   wrote a query.
@@ -135,8 +135,8 @@ accuracy on its last line.
   - Spider download, prep, dedupe and the effort rows on a CPU container from `halo:hopper-1.3.0`.
   - vLLM serving for the base and tuned evals on one H100 each, with the tuned model served as the base plus the
     adapter. The eval client and execution scoring ran on CPU.
-  - Three LoRA SFT runs on one H200 each (`halo:hopper-1.3.0`), <minutes> minutes of training each, followed by the
+  - Three LoRA SFT runs on one H200 each (`halo:hopper-1.3.0`), 51 minutes of training each, followed by the
     adapter export.
-  - Total: <GPU-hours> GPU-hours, <$> of credits.
+  - Total: about 5 GPU-hours, about $25 of credits.
   - Images: training on `halo:hopper-1.3.0`, every eval on upstream `vllm/vllm-openai:v0.35.0`. Halo's own vLLM image
     for Inkling 2 (`halo:vllm-0.1.dev25249`) predates Inkling-2-Mini, which upstream vLLM serves from v0.35.0.

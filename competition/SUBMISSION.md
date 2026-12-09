@@ -32,17 +32,17 @@ The claim is generalization to new databases: all 1,034 dev questions are on 20 
 
 ## Result
 
-Spider dev (1,034 questions), greedy, execution accuracy rises from 71.47% to <mean>% (+<delta> pt). The value is the
-mean of 3 training seeds: 79.98, <seed1> and <seed2> (seeds 0, 1 and 2).
+Spider dev (1,034 questions), greedy, execution accuracy rises from 71.47% to 80.01% (+8.54 pt). The value is the
+mean of 3 training seeds: 79.98, 79.30 and 80.75 (seeds 0, 1 and 2).
 
 | Seed | Tuned | Paired against the base: Δ, 95% CI, tuned only / base only |
 |---|---|---|
 | 0 | 79.98 | +8.51, [+5.80, +11.22], 148 / 60 |
-| 1 | <seed1> | <s1 paired> |
-| 2 | <seed2> | <s2 paired> |
+| 1 | 79.30 | +7.83, [+5.03, +10.64], 156 / 75 |
+| 2 | 80.75 | +9.28, [+6.67, +11.99], 157 / 61 |
 
 - Most of the gain is better SQL. The base gave no query for 25 questions, and every tuned model answers all 1,034.
-  On the 1,009 questions where the base wrote SQL, seed 0 goes from 73.24% to 80.38% (+7.14, CI [+4.46, +9.71]). It
+  On the 1,009 questions where the base wrote SQL, seed 0 goes from 73.24% to 80.38% (+7.14, CI [+4.46, +9.81]). It
   gets 16 of the other 25 right, which is 1.55 points.
 
 Conditions: upstream vLLM v0.35.0 on one H100, temperature 0, at most 1,024 new tokens, a fixed "reply with the query
