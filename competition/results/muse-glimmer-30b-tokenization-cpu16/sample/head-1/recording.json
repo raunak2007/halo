@@ -1,13 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 0.249,
- "load_s": 0.086,
- "cpu_seconds": 3.34,
+ "tokenize_s": 0.277,
+ "load_s": 0.095,
+ "cpu_seconds": 3.85,
  "cgroup_cpu_seconds": null,
  "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 100954325,
- "tokens_per_second": 405725041.8674802,
+ "tokens_per_second": 364692337.2846764,
  "content_sha256": "521cdfea2b8fc43c96c9ed0c69183e1e1dce074e732816d5b64642a25f40e9d6",
  "batch_digests": {
   "0": [
@@ -450,12 +450,12 @@
   "RAYON_NUM_THREADS": null,
   "OMP_NUM_THREADS": "20"
  },
- "tokenizer": "/__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--meta-models--Muse-Glimmer-30B/snapshots/1297fd7dfeac4598948a5d15886968435c81c2b7",
+ "tokenizer": "/__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--meta-models--Muse-Glimmer-30B/snapshots/1297fd7dfeac4598948a5d15886968435c81c2b7",
  "tokenizer_sha256": "7ca7bd18015536698dfdf8bc372502d1d9325071ecd18613b9dae533277d328e",
  "tokenizer_backend": "hf",
  "max_length": 4096,
  "packing_strategy": "bfd",
- "halo_commit": "13590c075eff7564a3a00274faf4616f43f2f868",
+ "halo_commit": "2e211916725b250cb4dec620ed702365ae5dbe56",
  "versions": {
   "python": "3.12.3",
   "transformers": "5.24.1",
@@ -466,5 +466,5 @@
  "world_size": null,
  "gpu_name": null,
  "script": "scripts/before_training/prepare_dataset.py",
- "config_sha256": "0bfe68755c42b161b18a941fc13caeca5a2f5d27f5596b4e7fb808063c6b3dc0"
+ "config_sha256": "ec0582613b416f4808b787726f2df9b5dcfa51a3ba0d678358f0bd6d6c436d9f"
 }
