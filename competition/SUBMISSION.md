@@ -63,6 +63,8 @@ The row needs no GPU and runs on CPU only; the manifest says 1 GPU because the R
 - [aymuos15/halo, commit fe56af38](https://github.com/aymuos15/halo/commit/fe56af38): letting forked map workers inherit the map callable instead of unpickling it, reimplemented in `coordinated_map.py`. Bakes that still map use it.
 - [josepha-mayo/halo, branch opt-hf-exact-prefix](https://github.com/josepha-mayo/halo/tree/opt-hf-exact-prefix): the idea of bypassing `datasets`' map and encoding raw text straight from Arrow string offsets. Our native bake is our own code, built on gigatoken's batch encoder. Their `parquet_page_batches.py` also gave us the idea of decoding windows of a column's pages in parallel; `parquet_windows.py` is a separate implementation. Their branch opt-hf-tokenization-evidence ships a patched gigatoken, which pointed us at patching ours; our patch is our own.
 - [avikj/halo, branch submit-opt-hf](https://github.com/avikj/halo/tree/submit-opt-hf): reading a single local Parquet file directly with pyarrow's threads. We write it to the datasets cache and memory-map it, so its rows stay file-backed.
+- [mevlanayalcin/halo, branch opt-hf](https://github.com/mevlanayalcin/halo/tree/opt-hf): storing the packed rows' token ids as int32.
+- [himanshu748/halo, branch work-opt-hf](https://github.com/himanshu748/halo/tree/work-opt-hf): the idea of encoding each chunk straight into its own u32 buffer with the EOS inline and handing the chunks to Arrow as a chunked `list<int32>` without a widening copy. Our chunked EOS pass is our own code in our patch; it keeps our LPT chunking and worker pool and joins documents split across chunks.
 
 ## Limits
 
