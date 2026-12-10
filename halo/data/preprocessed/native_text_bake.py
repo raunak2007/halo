@@ -1,8 +1,8 @@
 """A packed raw-text bake through gigatoken in one call over the whole text column, for a run of one process.
 
 The column's Arrow buffers go to one ``encode_batch`` on gigatoken's thread pool, whose threads share their pretoken
-caches where forked map workers each start cold, and the rows come back as Arrow arrays: the rows, order and features
-the map would write."""
+caches where forked map workers each start cold, and the rows come back as Arrow arrays: the rows and order the map
+would write, stored as int32 where the encoder writes int32 (the token ids are unchanged)."""
 
 from __future__ import annotations
 
@@ -18,8 +18,6 @@ from halo.hardware import available_cpu_count
 from halo.runtime.ranks import is_multi_rank_run
 
 logger = logging.getLogger(__name__)
-
-INPUT_IDS_FEATURES = Features({"input_ids": List(Value("int64"))})
 
 
 def native_text_bake(
@@ -37,5 +35,6 @@ def native_text_bake(
     files = dataset.cache_files
     source_file = files[0]["filename"] if len(files) == 1 else None
     rows = encoder.encode_column_with_eos(column, source_file, text_field, eos_id, threads)
-    table = InMemoryTable(pa.table({"input_ids": rows}, schema=INPUT_IDS_FEATURES.arrow_schema))
-    return Dataset(table, info=DatasetInfo(features=INPUT_IDS_FEATURES), fingerprint=fingerprint)
+    features = Features({"input_ids": List(Value(str(rows.type.value_type)))})
+    table = InMemoryTable(pa.table({"input_ids": rows}, schema=features.arrow_schema))
+    return Dataset(table, info=DatasetInfo(features=features), fingerprint=fingerprint)
