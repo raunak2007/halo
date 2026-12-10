@@ -247,11 +247,20 @@ def build_batch_encoder(
 def _encode_offsets_with_eos(
     native: Any, strings: pa.Array, text_offsets: np.ndarray, eos_id: int, threads: int
 ) -> pa.ChunkedArray | None:
-    """``strings``' rows of ids and EOS from the patched extension's one Rust pass over the Arrow buffers, cut into
-    ``threads`` chunks; ``None`` where ``native`` lacks it or the rows overflow int32 offsets."""
+    """``strings``' rows of ids and EOS from the patched extension's one Rust pass over the Arrow buffers. Where the
+    extension has the chunked pass, the rows are ``list<int32>``, one Arrow chunk per chunk of the parallel encode,
+    over the very buffers the encode wrote (the ids are unchanged; the kit's digest reads any integer width as int64);
+    otherwise ``list<int64>`` cut into ``threads`` chunks. ``None`` where ``native`` lacks both passes or the rows
+    overflow int32 offsets."""
+    data = np.frombuffer(strings.buffers()[2], dtype=np.uint8)
+    chunked = getattr(native, "_encode_offsets_with_eos_chunks", None)
+    if chunked is not None and (pieces := chunked(text_offsets.astype(np.int64), data, eos_id)) is not None:
+        return pa.chunked_array(
+            [pa.ListArray.from_arrays(pa.array(offsets), pa.array(values)) for values, offsets in pieces],
+            type=pa.list_(pa.int32()),
+        )
     if not hasattr(native, "_encode_offsets_with_eos"):
         return None
-    data = np.frombuffer(strings.buffers()[2], dtype=np.uint8)
     built = native._encode_offsets_with_eos(text_offsets.astype(np.int64), data, eos_id)
     if built is None:
         return None

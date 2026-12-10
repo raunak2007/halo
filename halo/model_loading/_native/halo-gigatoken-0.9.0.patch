@@ -43,8 +43,8 @@ diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  
 diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 --- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
-+++ ./src/batch.rs	2026-12-08 04:20:48
-@@ -612,6 +612,198 @@
++++ ./src/batch.rs	2026-12-10 01:24:08
+@@ -612,6 +612,333 @@
      }
  }
  
@@ -161,6 +161,141 @@ diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 +    unsafe { values.set_len(total as usize) };
 +    defer_drop(outs);
 +    Some((values, row_offsets))
++}
++
++/// Halo patch: the documents' ids as `encode_docs_with_eos_i64` gives them,
++/// but as u32 chunks with no output buffer of their own: each parallel chunk
++/// (the same LPT-sized chunks) is encoded straight into its own `Vec<u32>`,
++/// `eos` written after each of its documents, beside the chunk's own int32
++/// row offsets. The chunks, in order, are the chunks of an Arrow
++/// `list<int32>` chunked array. The fragments of a document split across
++/// chunks are joined into one chunk, so that no row spans two. None if an id
++/// or a chunk's offsets would not fit in int32.
++pub(crate) fn encode_docs_with_eos_u32_chunks(
++    workers: &WorkerPool,
++    proto: &Tokenizer,
++    docs: &[&[u8]],
++    eos: u32,
++) -> Option<Vec<(Vec<u32>, Vec<i32>)>> {
++    if eos > i32::MAX as u32 {
++        return None;
++    }
++    let total_bytes: usize = docs.iter().map(|d| d.len()).sum();
++    let added = proto.added_token_split_blockers();
++    let chunks = build_doc_chunks(docs, total_bytes, chunk_target_bytes(total_bytes), &added, lpt_from_env());
++    let share = total_bytes / rayon::current_num_threads().max(1);
++    // Whether chunk i's last row is continued by chunk i + 1 (a document split
++    // across chunks), so it takes no EOS there.
++    let continued: Vec<bool> = (0..chunks.len())
++        .map(|i| matches!(chunks.get(i + 1), Some(EncodeChunk::Fragment { first: false, .. })))
++        .collect();
++    // Each chunk is checked where it was encoded, while its ids are in cache:
++    // an id past i32::MAX (an OR of all of them has its top bit set) or more
++    // ids than int32 offsets reach clears its flag.
++    let encode = |i: usize| {
++        let (ids, offsets) =
++            workers.with_worker(proto, share, |tok| encode_chunk_with_eos(tok, &chunks[i], eos, !continued[i]));
++        let fits = ids.len() <= i32::MAX as usize && ids.iter().fold(0u32, |m, &id| m | id) <= i32::MAX as u32;
++        (ids, offsets, fits)
++    };
++    let outs: Vec<(Vec<u32>, Vec<i32>, bool)> = if chunks.len() <= 1 {
++        (0..chunks.len()).map(encode).collect()
++    } else {
++        let next = AtomicUsize::new(0);
++        let slots: Vec<OnceLock<(Vec<u32>, Vec<i32>, bool)>> = (0..chunks.len()).map(|_| OnceLock::new()).collect();
++        rayon::scope(|s| {
++            for _ in 0..rayon::current_num_threads().min(chunks.len()) {
++                s.spawn(|_| {
++                    loop {
++                        let i = next.fetch_add(1, Ordering::Relaxed);
++                        if i >= chunks.len() {
++                            break;
++                        }
++                        // Each index is claimed exactly once.
++                        let _ = slots[i].set(encode(i));
++                    }
++                });
++            }
++        });
++        slots.into_iter().map(|s| s.into_inner().expect("every chunk was encoded")).collect()
++    };
++    if outs.iter().any(|(_, _, fits)| !fits) {
++        return None;
++    }
++    let mut result: Vec<(Vec<u32>, Vec<i32>)> = Vec::with_capacity(outs.len());
++    let mut joining: Option<Vec<u32>> = None;
++    for (i, (ids, offsets, _)) in outs.into_iter().enumerate() {
++        let fragment = matches!(chunks[i], EncodeChunk::Fragment { .. });
++        if !fragment {
++            debug_assert!(joining.is_none());
++            result.push((ids, offsets));
++            continue;
++        }
++        // A fragment chunk holds one piece of one document: join the pieces,
++        // and close the row once its last piece (the one carrying the EOS) is in.
++        let row = match joining.take() {
++            None => ids,
++            Some(mut row) => {
++                row.extend_from_slice(&ids);
++                row
++            }
++        };
++        if continued[i] {
++            joining = Some(row);
++        } else {
++            if row.len() > i32::MAX as usize {
++                return None;
++            }
++            let end = row.len() as i32;
++            result.push((row, vec![0, end]));
++        }
++    }
++    if joining.is_some() {
++        return None;
++    }
++    Some(result)
++}
++
++/// One chunk encoded into its own buffer with `eos` after each document it
++/// ends (all of a Docs chunk's; a fragment's only when `ends_row`), beside its
++/// int32 row offsets (empty for a fragment, whose row the caller assembles).
++fn encode_chunk_with_eos(tokenizer: &mut Tokenizer, chunk: &EncodeChunk, eos: u32, ends_row: bool) -> (Vec<u32>, Vec<i32>) {
++    match chunk {
++        EncodeChunk::Docs(docs) => {
++            let byte_len = docs.iter().map(|d| d.len()).sum::<usize>();
++            // As encode_chunk reserves, plus one slot per document's EOS.
++            let mut ids: Vec<u32> = Vec::with_capacity(byte_len / 4 + 16 + docs.len());
++            madvise_hugepage(ids.as_mut_ptr() as *mut u8, ids.capacity() * 4);
++            let mut offsets: Vec<i32> = Vec::with_capacity(docs.len() + 1);
++            offsets.push(0);
++            for doc in docs {
++                tokenizer.encode_with_added_tokens_flat(doc, &mut ids);
++                ids.push(eos);
++                // Wraps only past i32::MAX ids, which the caller then refuses.
++                offsets.push(ids.len() as i32);
++            }
++            (ids, offsets)
++        }
++        EncodeChunk::Fragment { bytes, .. } => {
++            let mut ids: Vec<u32> = Vec::with_capacity(bytes.len() / 4 + 16);
++            madvise_hugepage(ids.as_mut_ptr() as *mut u8, ids.capacity() * 4);
++            tokenizer.encode_with_added_tokens_flat(bytes, &mut ids);
++            if ends_row {
++                ids.push(eos);
++            }
++            (ids, Vec::new())
++        }
++        EncodeChunk::Region { bytes, format } => {
++            let mut ids: Vec<u32> = Vec::with_capacity(bytes.len() / 4 + 16);
++            let mut offsets: Vec<i32> = vec![0];
++            for_each_doc(bytes, format, |doc| {
++                tokenizer.encode_with_added_tokens_flat(doc, &mut ids);
++                ids.push(eos);
++                offsets.push(ids.len() as i32);
++            });
++            (ids, offsets)
++        }
++    }
 +}
 +
 +fn encode_all<F: Fn(&EncodeChunk) -> ChunkTokens + Sync>(chunks: &[EncodeChunk], encode: &F) -> Vec<ChunkTokens> {
@@ -697,7 +832,7 @@ diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
          // re-apply the added-token `[id]` overwrites so the fork's cache
 diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 --- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
-+++ ./src/lib.rs	2026-12-08 04:20:48
++++ ./src/lib.rs	2026-12-10 01:24:20
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -798,10 +933,12 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      fn from_hf(path: PathBuf) -> PyResult<Self> {
          Ok(Self {
              tokenizer: load_tokenizer::hf::load_hf_bpe(&path)?,
-@@ -146,6 +217,32 @@
+@@ -144,8 +215,77 @@
+         encode_batch_ragged(py, &inputs, |docs, format| {
+             Ok(self.encode_regions_ragged(docs, format, parallel))
          })
-     }
- 
++    }
++
 +    /// Halo patch: encode the documents an Arrow string array's buffers hold (`offsets`, n + 1 byte offsets into
 +    /// `data`) in parallel, and return each document's ids followed by `eos_id` as one int64 buffer, with the int32
 +    /// row offsets of that list array; None if those offsets would not fit in int32. The ids are those
@@ -826,12 +963,55 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +            crate::batch::encode_docs_with_eos_i64(&self.workers, &self.tokenizer, &docs, eos_id)
 +        });
 +        Ok(built.map(|(values, row_offsets)| (values.into_pyarray(py), row_offsets.into_pyarray(py))))
+     }
+ 
++    /// Halo patch: `_encode_offsets_with_eos`'s rows, as the chunks of an Arrow `list<int32>` chunked array: one
++    /// (int32 values, int32 row offsets) pair per chunk of the parallel encode, each chunk's ids encoded straight into
++    /// its own buffer with the EOS after each of its documents, so the rows are neither gathered nor widened. None if
++    /// an id, `eos_id` or a chunk's offsets would not fit in int32.
++    fn _encode_offsets_with_eos_chunks<'py>(
++        &self,
++        py: Python<'py>,
++        offsets: numpy::PyReadonlyArray1<'py, i64>,
++        data: numpy::PyReadonlyArray1<'py, u8>,
++        eos_id: i64,
++    ) -> PyResult<Option<Vec<(Bound<'py, PyArray1<i32>>, Bound<'py, PyArray1<i32>>)>>> {
++        let offsets = offsets.as_slice()?;
++        let data = data.as_slice()?;
++        if offsets.first().is_some_and(|&start| start < 0)
++            || offsets.windows(2).any(|w| w[0] > w[1])
++            || offsets.last().is_some_and(|&end| end as usize > data.len())
++        {
++            return Err(pyo3::exceptions::PyValueError::new_err("offsets out of order or past the data"));
++        }
++        if !(0..=i32::MAX as i64).contains(&eos_id) {
++            return Ok(None);
++        }
++        let built = py.detach(|| {
++            let docs: Vec<&[u8]> = offsets.windows(2).map(|w| &data[w[0] as usize..w[1] as usize]).collect();
++            crate::batch::encode_docs_with_eos_u32_chunks(&self.workers, &self.tokenizer, &docs, eos_id as u32)
++        });
++        Ok(built.map(|chunks| {
++            chunks
++                .into_iter()
++                .map(|(ids, row_offsets)| {
++                    // Every id is at most i32::MAX (checked by the encode), so the
++                    // u32 buffer reads as the same values as int32.
++                    let mut ids = std::mem::ManuallyDrop::new(ids);
++                    // SAFETY: u32 and i32 have one size and alignment; the buffer,
++                    // length and capacity move over unchanged and are freed once,
++                    // by the array that now owns them.
++                    let ids = unsafe { Vec::from_raw_parts(ids.as_mut_ptr() as *mut i32, ids.len(), ids.capacity()) };
++                    (ids.into_pyarray(py), row_offsets.into_pyarray(py))
++                })
++                .collect()
++        }))
 +    }
 +
      /// encode_batch returned as plain Python lists (one list of ints per
      /// document), assembled in Rust for callers that need lists — same
      /// inputs and `parallel` keyword as encode_batch, which would otherwise
-@@ -529,8 +626,55 @@
+@@ -529,8 +669,55 @@
  // Module registration
  // ---------------------------------------------------------------------------
  
@@ -888,7 +1068,7 @@ diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add("SpecialTokenFound", py.get_type::<SpecialTokenFound>())?;
      m.add_function(wrap_pyfunction!(train_bpe, m)?)?;
      m.add_class::<FileSource>()?;
-@@ -547,6 +691,7 @@
+@@ -547,6 +734,7 @@
      m.add_function(wrap_pyfunction!(pretokenizer, m)?)?;
      m.add_function(wrap_pyfunction!(pretokenized_counts, m)?)?;
      m.add_function(wrap_pyfunction!(load_hf_json, m)?)?;
