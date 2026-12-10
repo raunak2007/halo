@@ -1,6 +1,6 @@
-diff -ru ../src0/gigatoken-0.9.0/Cargo.lock ./Cargo.lock
---- ../src0/gigatoken-0.9.0/Cargo.lock	2026-12-08 19:45:00
-+++ ./Cargo.lock	2026-12-08 19:29:31
+diff -ru ../gigatoken-0.9.0/Cargo.lock ./Cargo.lock
+--- ../gigatoken-0.9.0/Cargo.lock	2006-07-23 21:21:28
++++ ./Cargo.lock	2026-12-10 16:45:12
 @@ -723,6 +723,7 @@
   "rustc-hash",
   "serde",
@@ -9,9 +9,9 @@ diff -ru ../src0/gigatoken-0.9.0/Cargo.lock ./Cargo.lock
   "sonic-rs",
   "spm_precompiled",
   "tempfile",
-diff -ru ../src0/gigatoken-0.9.0/Cargo.toml ./Cargo.toml
---- ../src0/gigatoken-0.9.0/Cargo.toml	2026-12-08 19:45:00
-+++ ./Cargo.toml	2026-12-08 19:29:31
+diff -ru ../gigatoken-0.9.0/Cargo.toml ./Cargo.toml
+--- ../gigatoken-0.9.0/Cargo.toml	2006-07-23 21:21:28
++++ ./Cargo.toml	2026-12-10 16:45:12
 @@ -32,6 +32,7 @@
  zstd = "0.13"
  spm_precompiled = "0.1.4"
@@ -20,9 +20,9 @@ diff -ru ../src0/gigatoken-0.9.0/Cargo.toml ./Cargo.toml
  winnow = { version = "1", features = ["simd"] }
  parquet = { version = "59.1.0", default-features = false, features = [
      "arrow",
-diff -ru ../src0/gigatoken-0.9.0/pyproject.toml ./pyproject.toml
---- ../src0/gigatoken-0.9.0/pyproject.toml	2026-12-08 19:45:00
-+++ ./pyproject.toml	2026-12-08 19:29:31
+diff -ru ../gigatoken-0.9.0/pyproject.toml ./pyproject.toml
+--- ../gigatoken-0.9.0/pyproject.toml	2006-07-23 21:21:28
++++ ./pyproject.toml	2026-12-10 16:45:12
 @@ -3,7 +3,7 @@
  build-backend = "maturin"
  
@@ -41,10 +41,10 @@ diff -ru ../src0/gigatoken-0.9.0/pyproject.toml ./pyproject.toml
  strip = true
  exclude = ["gigatoken/*.so", "gigatoken/__pycache__/**"]
  
-diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
---- ../src0/gigatoken-0.9.0/src/batch.rs	2026-12-08 19:45:00
-+++ ./src/batch.rs	2026-12-08 20:23:34
-@@ -612,6 +612,198 @@
+diff -ru ../gigatoken-0.9.0/src/batch.rs ./src/batch.rs
+--- ../gigatoken-0.9.0/src/batch.rs	2006-07-23 21:21:28
++++ ./src/batch.rs	2026-12-10 16:45:19
+@@ -612,6 +612,333 @@
      }
  }
  
@@ -163,6 +163,141 @@ diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
 +    Some((values, row_offsets))
 +}
 +
++/// Halo patch: the documents' ids as `encode_docs_with_eos_i64` gives them,
++/// but as u32 chunks with no output buffer of their own: each parallel chunk
++/// (the same LPT-sized chunks) is encoded straight into its own `Vec<u32>`,
++/// `eos` written after each of its documents, beside the chunk's own int32
++/// row offsets. The chunks, in order, are the chunks of an Arrow
++/// `list<int32>` chunked array. The fragments of a document split across
++/// chunks are joined into one chunk, so that no row spans two. None if an id
++/// or a chunk's offsets would not fit in int32.
++pub(crate) fn encode_docs_with_eos_u32_chunks(
++    workers: &WorkerPool,
++    proto: &Tokenizer,
++    docs: &[&[u8]],
++    eos: u32,
++) -> Option<Vec<(Vec<u32>, Vec<i32>)>> {
++    if eos > i32::MAX as u32 {
++        return None;
++    }
++    let total_bytes: usize = docs.iter().map(|d| d.len()).sum();
++    let added = proto.added_token_split_blockers();
++    let chunks = build_doc_chunks(docs, total_bytes, chunk_target_bytes(total_bytes), &added, lpt_from_env());
++    let share = total_bytes / rayon::current_num_threads().max(1);
++    // Whether chunk i's last row is continued by chunk i + 1 (a document split
++    // across chunks), so it takes no EOS there.
++    let continued: Vec<bool> = (0..chunks.len())
++        .map(|i| matches!(chunks.get(i + 1), Some(EncodeChunk::Fragment { first: false, .. })))
++        .collect();
++    // Each chunk is checked where it was encoded, while its ids are in cache:
++    // an id past i32::MAX (an OR of all of them has its top bit set) or more
++    // ids than int32 offsets reach clears its flag.
++    let encode = |i: usize| {
++        let (ids, offsets) =
++            workers.with_worker(proto, share, |tok| encode_chunk_with_eos(tok, &chunks[i], eos, !continued[i]));
++        let fits = ids.len() <= i32::MAX as usize && ids.iter().fold(0u32, |m, &id| m | id) <= i32::MAX as u32;
++        (ids, offsets, fits)
++    };
++    let outs: Vec<(Vec<u32>, Vec<i32>, bool)> = if chunks.len() <= 1 {
++        (0..chunks.len()).map(encode).collect()
++    } else {
++        let next = AtomicUsize::new(0);
++        let slots: Vec<OnceLock<(Vec<u32>, Vec<i32>, bool)>> = (0..chunks.len()).map(|_| OnceLock::new()).collect();
++        rayon::scope(|s| {
++            for _ in 0..rayon::current_num_threads().min(chunks.len()) {
++                s.spawn(|_| {
++                    loop {
++                        let i = next.fetch_add(1, Ordering::Relaxed);
++                        if i >= chunks.len() {
++                            break;
++                        }
++                        // Each index is claimed exactly once.
++                        let _ = slots[i].set(encode(i));
++                    }
++                });
++            }
++        });
++        slots.into_iter().map(|s| s.into_inner().expect("every chunk was encoded")).collect()
++    };
++    if outs.iter().any(|(_, _, fits)| !fits) {
++        return None;
++    }
++    let mut result: Vec<(Vec<u32>, Vec<i32>)> = Vec::with_capacity(outs.len());
++    let mut joining: Option<Vec<u32>> = None;
++    for (i, (ids, offsets, _)) in outs.into_iter().enumerate() {
++        let fragment = matches!(chunks[i], EncodeChunk::Fragment { .. });
++        if !fragment {
++            debug_assert!(joining.is_none());
++            result.push((ids, offsets));
++            continue;
++        }
++        // A fragment chunk holds one piece of one document: join the pieces,
++        // and close the row once its last piece (the one carrying the EOS) is in.
++        let row = match joining.take() {
++            None => ids,
++            Some(mut row) => {
++                row.extend_from_slice(&ids);
++                row
++            }
++        };
++        if continued[i] {
++            joining = Some(row);
++        } else {
++            if row.len() > i32::MAX as usize {
++                return None;
++            }
++            let end = row.len() as i32;
++            result.push((row, vec![0, end]));
++        }
++    }
++    if joining.is_some() {
++        return None;
++    }
++    Some(result)
++}
++
++/// One chunk encoded into its own buffer with `eos` after each document it
++/// ends (all of a Docs chunk's; a fragment's only when `ends_row`), beside its
++/// int32 row offsets (empty for a fragment, whose row the caller assembles).
++fn encode_chunk_with_eos(tokenizer: &mut Tokenizer, chunk: &EncodeChunk, eos: u32, ends_row: bool) -> (Vec<u32>, Vec<i32>) {
++    match chunk {
++        EncodeChunk::Docs(docs) => {
++            let byte_len = docs.iter().map(|d| d.len()).sum::<usize>();
++            // As encode_chunk reserves, plus one slot per document's EOS.
++            let mut ids: Vec<u32> = Vec::with_capacity(byte_len / 4 + 16 + docs.len());
++            madvise_hugepage(ids.as_mut_ptr() as *mut u8, ids.capacity() * 4);
++            let mut offsets: Vec<i32> = Vec::with_capacity(docs.len() + 1);
++            offsets.push(0);
++            for doc in docs {
++                tokenizer.encode_with_added_tokens_flat(doc, &mut ids);
++                ids.push(eos);
++                // Wraps only past i32::MAX ids, which the caller then refuses.
++                offsets.push(ids.len() as i32);
++            }
++            (ids, offsets)
++        }
++        EncodeChunk::Fragment { bytes, .. } => {
++            let mut ids: Vec<u32> = Vec::with_capacity(bytes.len() / 4 + 16);
++            madvise_hugepage(ids.as_mut_ptr() as *mut u8, ids.capacity() * 4);
++            tokenizer.encode_with_added_tokens_flat(bytes, &mut ids);
++            if ends_row {
++                ids.push(eos);
++            }
++            (ids, Vec::new())
++        }
++        EncodeChunk::Region { bytes, format } => {
++            let mut ids: Vec<u32> = Vec::with_capacity(bytes.len() / 4 + 16);
++            let mut offsets: Vec<i32> = vec![0];
++            for_each_doc(bytes, format, |doc| {
++                tokenizer.encode_with_added_tokens_flat(doc, &mut ids);
++                ids.push(eos);
++                offsets.push(ids.len() as i32);
++            });
++            (ids, offsets)
++        }
++    }
++}
++
 +fn encode_all<F: Fn(&EncodeChunk) -> ChunkTokens + Sync>(chunks: &[EncodeChunk], encode: &F) -> Vec<ChunkTokens> {
 +    let next = AtomicUsize::new(0);
 +    let slots: Vec<OnceLock<ChunkTokens>> = (0..chunks.len()).map(|_| OnceLock::new()).collect();
@@ -243,7 +378,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// Merge per-chunk outputs into one flat id buffer and per-document row
  /// counts. The flat gather copies chunk buffers in parallel into a single
  /// allocation. (The SentencePiece paths gather this way; the BPE batch
-@@ -861,6 +1053,100 @@
+@@ -861,6 +1188,100 @@
      chunks
  }
  
@@ -344,7 +479,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// Encode SentencePiece chunks with a per-chunk Encoder and gather them into
  /// one flat id buffer plus per-document row counts (`row_counts` merges a
  /// continuation fragment's first row into the previous document's row).
-@@ -868,37 +1154,7 @@
+@@ -868,37 +1289,7 @@
      tokenizer: &bpe::SentencePieceBPE,
      chunks: &[SpChunk],
  ) -> (Vec<u32>, Vec<i64>) {
@@ -383,7 +518,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  }
  
  /// SentencePiece analog of `encode_docs_ragged`: group whole documents into
-@@ -914,6 +1170,36 @@
+@@ -914,6 +1305,36 @@
      sp_encode_chunks(tokenizer, &chunks)
  }
  
@@ -420,7 +555,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
  /// Sequential `sp_encode_docs_ragged`: one Encoder (so one pretoken cache)
  /// over all documents, on the calling thread, never touching rayon. Token-
  /// and order-identical to the parallel path, which encodes the same
-@@ -1341,6 +1627,77 @@
+@@ -1341,6 +1762,77 @@
              assert_eq!(lens, lens_ref, "{prepend:?}: lens mismatch");
              assert_ids_match(&format!("{prepend:?}"), &ids, &ids_ref);
          }
@@ -498,9 +633,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/batch.rs ./src/batch.rs
      }
  
      /// SentencePiece parallel-vs-serial on REAL text: ~290 MB of OWT
-diff -ru ../src0/gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
---- ../src0/gigatoken-0.9.0/src/bpe/mod.rs	2026-12-08 19:45:00
-+++ ./src/bpe/mod.rs	2026-12-08 19:29:31
+diff -ru ../gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
+--- ../gigatoken-0.9.0/src/bpe/mod.rs	2006-07-23 21:21:28
++++ ./src/bpe/mod.rs	2026-12-10 16:45:12
 @@ -159,6 +159,37 @@
          byte_remapping: Option<&ByteRemapping>,
          vocab_len: usize,
@@ -571,9 +706,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/mod.rs ./src/bpe/mod.rs
              if (a.0 | b.0) >> dense_log2 == 0 {
                  dense[((a.0 as usize) << dense_log2) | b.0 as usize] = m.0;
              }
-diff -ru ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
---- ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2026-12-08 19:45:00
-+++ ./src/bpe/pretoken_cache.rs	2026-12-08 19:29:31
+diff -ru ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_cache.rs
+--- ../gigatoken-0.9.0/src/bpe/pretoken_cache.rs	2006-07-23 21:21:28
++++ ./src/bpe/pretoken_cache.rs	2026-12-10 16:45:12
 @@ -344,6 +344,38 @@
          self.len
      }
@@ -613,9 +748,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_ca
      pub(crate) fn capacity(&self) -> usize {
          self.slots.cap
      }
-diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiece.rs
---- ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs	2026-12-08 19:29:32
-+++ ./src/bpe/sentencepiece.rs	2026-12-08 20:23:34
+diff -ru ../gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiece.rs
+--- ../gigatoken-0.9.0/src/bpe/sentencepiece.rs	2006-07-23 21:21:28
++++ ./src/bpe/sentencepiece.rs	2026-12-10 16:45:12
 @@ -768,6 +768,12 @@
          }
      }
@@ -641,9 +776,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
      /// Encode raw (un-normalized) text with added-token splitting.
      pub fn encode_raw(&mut self, input: &str) -> Vec<TokenId> {
          let mut result = Vec::new();
-diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
---- ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs	2026-12-08 19:45:00
-+++ ./src/bpe/tiktoken.rs	2026-12-09 01:44:17
+diff -ru ../gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
+--- ../gigatoken-0.9.0/src/bpe/tiktoken.rs	2006-07-23 21:21:28
++++ ./src/bpe/tiktoken.rs	2026-12-10 16:45:12
 @@ -2,7 +2,7 @@
  use crate::bpe::{
      ByteRemapping, MergeScratch, PairRankTable, SHORT_MERGE_MAX, bpe_merge_symbols_by_rank,
@@ -1456,9 +1591,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
      #[test]
      fn add_special_token_duplicate_content_agrees_across_forks() {
          let encode = |t: &mut Tokenizer, input: &[u8]| -> Vec<TokenId> {
-diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
---- ../src0/gigatoken-0.9.0/src/lib.rs	2026-12-08 19:45:00
-+++ ./src/lib.rs	2026-12-09 01:24:46
+diff -ru ../gigatoken-0.9.0/src/lib.rs ./src/lib.rs
+--- ../gigatoken-0.9.0/src/lib.rs	2006-07-23 21:21:28
++++ ./src/lib.rs	2026-12-10 16:45:19
 @@ -5,6 +5,7 @@
  pub(crate) mod bpe;
  pub(crate) mod bpe_train;
@@ -1591,7 +1726,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      fn from_hf(path: PathBuf) -> PyResult<Self> {
          Ok(Self {
              tokenizer: load_tokenizer::hf::load_hf_bpe(&path)?,
-@@ -146,6 +238,32 @@
+@@ -146,6 +238,75 @@
          })
      }
  
@@ -1621,10 +1756,53 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 +        Ok(built.map(|(values, row_offsets)| (values.into_pyarray(py), row_offsets.into_pyarray(py))))
 +    }
 +
++    /// Halo patch: `_encode_offsets_with_eos`'s rows, as the chunks of an Arrow `list<int32>` chunked array: one
++    /// (int32 values, int32 row offsets) pair per chunk of the parallel encode, each chunk's ids encoded straight into
++    /// its own buffer with the EOS after each of its documents, so the rows are neither gathered nor widened. None if
++    /// an id, `eos_id` or a chunk's offsets would not fit in int32.
++    fn _encode_offsets_with_eos_chunks<'py>(
++        &self,
++        py: Python<'py>,
++        offsets: numpy::PyReadonlyArray1<'py, i64>,
++        data: numpy::PyReadonlyArray1<'py, u8>,
++        eos_id: i64,
++    ) -> PyResult<Option<Vec<(Bound<'py, PyArray1<i32>>, Bound<'py, PyArray1<i32>>)>>> {
++        let offsets = offsets.as_slice()?;
++        let data = data.as_slice()?;
++        if offsets.first().is_some_and(|&start| start < 0)
++            || offsets.windows(2).any(|w| w[0] > w[1])
++            || offsets.last().is_some_and(|&end| end as usize > data.len())
++        {
++            return Err(pyo3::exceptions::PyValueError::new_err("offsets out of order or past the data"));
++        }
++        if !(0..=i32::MAX as i64).contains(&eos_id) {
++            return Ok(None);
++        }
++        let built = py.detach(|| {
++            let docs: Vec<&[u8]> = offsets.windows(2).map(|w| &data[w[0] as usize..w[1] as usize]).collect();
++            crate::batch::encode_docs_with_eos_u32_chunks(&self.workers, &self.tokenizer, &docs, eos_id as u32)
++        });
++        Ok(built.map(|chunks| {
++            chunks
++                .into_iter()
++                .map(|(ids, row_offsets)| {
++                    // Every id is at most i32::MAX (checked by the encode), so the
++                    // u32 buffer reads as the same values as int32.
++                    let mut ids = std::mem::ManuallyDrop::new(ids);
++                    // SAFETY: u32 and i32 have one size and alignment; the buffer,
++                    // length and capacity move over unchanged and are freed once,
++                    // by the array that now owns them.
++                    let ids = unsafe { Vec::from_raw_parts(ids.as_mut_ptr() as *mut i32, ids.len(), ids.capacity()) };
++                    (ids.into_pyarray(py), row_offsets.into_pyarray(py))
++                })
++                .collect()
++        }))
++    }
++
      /// encode_batch returned as plain Python lists (one list of ints per
      /// document), assembled in Rust for callers that need lists — same
      /// inputs and `parallel` keyword as encode_batch, which would otherwise
-@@ -268,6 +386,8 @@
+@@ -268,6 +429,8 @@
      /// Pretoken cache + scratch for single-document `encode`, persisting
      /// across calls (parallel paths use per-worker states instead).
      state: bpe::sentencepiece::EncodeState,
@@ -1633,7 +1811,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
  }
  
  impl SentencePieceTokenizer {
-@@ -294,7 +414,7 @@
+@@ -294,7 +457,7 @@
                      .map(|d| unsafe { std::str::from_utf8_unchecked(d) })
                      .collect();
                  if parallel {
@@ -1642,7 +1820,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
                  } else {
                      sp_encode_docs_ragged_serial(&self.tokenizer, &texts)
                  }
-@@ -332,6 +452,7 @@
+@@ -332,6 +495,7 @@
          Ok(Self {
              tokenizer: load_tokenizer::hf::load_hf_sentencepiece(&path)?,
              state: bpe::sentencepiece::EncodeState::new(),
@@ -1650,7 +1828,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
          })
      }
  
-@@ -351,6 +472,43 @@
+@@ -351,6 +515,43 @@
          })
      }
  
@@ -1694,7 +1872,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      /// See BPETokenizer.encode_batch_list: the same lists-built-in-Rust
      /// batch encode, for the SentencePiece backend.
      #[pyo3(signature = (inputs, *, parallel = true))]
-@@ -488,7 +646,7 @@
+@@ -488,7 +689,7 @@
  /// Load a tokenizer from in-memory HuggingFace `tokenizer.json` contents
  /// (str or bytes). Returns a SentencePieceTokenizer when the model uses
  /// byte_fallback, a BPETokenizer otherwise — the same split as the two
@@ -1703,7 +1881,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
  #[pyfunction]
  fn load_hf_json(py: Python<'_>, data: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
      let backed_str;
-@@ -505,7 +663,8 @@
+@@ -505,7 +706,8 @@
              data.get_type()
          )));
      };
@@ -1713,7 +1891,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
          load_tokenizer::hf::HfTokenizer::Bpe(tokenizer) => Ok(Py::new(
              py,
              BPETokenizer {
-@@ -519,6 +678,7 @@
+@@ -519,6 +721,7 @@
              SentencePieceTokenizer {
                  tokenizer,
                  state: bpe::sentencepiece::EncodeState::new(),
@@ -1721,7 +1899,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
              },
          )?
          .into_any()),
-@@ -529,8 +689,55 @@
+@@ -529,8 +732,55 @@
  // Module registration
  // ---------------------------------------------------------------------------
  
@@ -1778,7 +1956,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add("SpecialTokenFound", py.get_type::<SpecialTokenFound>())?;
      m.add_function(wrap_pyfunction!(train_bpe, m)?)?;
      m.add_class::<FileSource>()?;
-@@ -547,6 +754,7 @@
+@@ -547,6 +797,7 @@
      m.add_function(wrap_pyfunction!(pretokenizer, m)?)?;
      m.add_function(wrap_pyfunction!(pretokenized_counts, m)?)?;
      m.add_function(wrap_pyfunction!(load_hf_json, m)?)?;
@@ -1786,9 +1964,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
      m.add_function(wrap_pyfunction!(bindings::hub::hub_file, m)?)?;
      m.add_function(wrap_pyfunction!(bindings::hub::looks_like_repo_id, m)?)?;
      m.add_function(wrap_pyfunction!(bindings::hub::get_hf_token, m)?)?;
-diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/hf.rs
---- ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs	2026-12-08 19:29:32
-+++ ./src/load_tokenizer/hf.rs	2026-12-09 01:38:28
+diff -ru ../gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/hf.rs
+--- ../gigatoken-0.9.0/src/load_tokenizer/hf.rs	2006-07-23 21:21:28
++++ ./src/load_tokenizer/hf.rs	2026-12-10 16:45:12
 @@ -753,7 +753,8 @@
          for (id_a, id_b, id_merged) in entries {
              merges.entry((id_a, id_b)).or_insert(id_merged);
@@ -2122,9 +2300,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
 +        assert!(rows(&flipped, "merge-seeded rows") == want, "seeding once changed the rows");
      }
  }
-diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
---- ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2026-12-08 19:45:00
-+++ ./src/load_tokenizer/tiktoken.rs	2026-12-09 00:59:32
+diff -ru ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
+--- ../gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2006-07-23 21:21:28
++++ ./src/load_tokenizer/tiktoken.rs	2026-12-10 16:45:12
 @@ -63,8 +63,140 @@
      pretokenizer: PretokenizerType,
  ) -> Result<Tokenizer> {
@@ -2426,9 +2604,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_token
 +        assert!(err.to_string().contains("not empty"), "{err}");
 +    }
  }
-diff -ru ../src0/gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
---- ../src0/gigatoken-0.9.0/src/parquet_pages.rs	2026-12-08 19:45:00
-+++ ./src/parquet_pages.rs	2026-12-08 19:29:31
+diff -ru ../gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
+--- ../gigatoken-0.9.0/src/parquet_pages.rs	1969-12-31 19:00:00
++++ ./src/parquet_pages.rs	2026-12-10 16:45:12
 @@ -0,0 +1,500 @@
 +//! Halo patch: decode the pages of one flat, null-free Parquet string column chunk on rayon's threads into the
 +//! offsets and values of a single Arrow string array, in one pass over each page. A PLAIN data page's values take
@@ -2930,9 +3108,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/parquet_pages.rs ./src/parquet_pages.rs
 +    unsafe { values.set_len(total) };
 +    Some((offsets, values))
 +}
-diff -ru ../src0/gigatoken-0.9.0/src/pretokenize/options.rs ./src/pretokenize/options.rs
---- ../src0/gigatoken-0.9.0/src/pretokenize/options.rs	2026-12-08 19:29:32
-+++ ./src/pretokenize/options.rs	2026-12-09 01:07:04
+diff -ru ../gigatoken-0.9.0/src/pretokenize/options.rs ./src/pretokenize/options.rs
+--- ../gigatoken-0.9.0/src/pretokenize/options.rs	2006-07-23 21:21:28
++++ ./src/pretokenize/options.rs	2026-12-10 16:45:12
 @@ -66,6 +66,21 @@
          }
      }

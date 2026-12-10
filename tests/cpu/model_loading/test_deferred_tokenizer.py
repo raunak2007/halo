@@ -658,8 +658,38 @@ def test_the_rust_eos_pass_gives_the_installed_gigatokens_ids_on_a_sliced_column
     strings = pa.array(["skipped"] * 7 + texts, pa.string()).slice(7)
     offsets = np.frombuffer(strings.buffers()[1], dtype=np.int32)[strings.offset : strings.offset + len(strings) + 1]
     rows = tb._encode_offsets_with_eos(patched, strings, offsets, 151645, threads=3)
-    assert rows is not None and rows.num_chunks == 3
+    assert rows is not None and rows.type == pa.list_(pa.int32())
     assert rows.to_pylist() == [installed.encode(text).tolist() + [151645] for text in texts]
+
+
+@needs_patched_extension
+def test_the_chunked_eos_pass_writes_the_int64_passs_ids_as_int32_chunks(snapshot, ranked):
+    """The chunked pass gives the int64 pass's rows, as int32 values and row offsets per chunk, with no row cut."""
+    ranks = str(tb.TOKENIZER_RANKS_DIR / ranked.ranks)
+    config = str(snapshot / "tokenizer_config.json")
+    extension = pg.load_patched_gigatoken(pg.PATCHED_FROM_VERSION)
+    patched = extension.BPETokenizer.from_tiktoken_model(ranks, config, "qwen2")
+    rng = np.random.default_rng(1)
+    words = np.array(["alpha", "beta", "gamma", "δέλτα", "12345", "🚀", "the", "fox.", "\n\n"])
+    big = " ".join(rng.choice(words, size=700_000))
+    texts = (
+        [text for text in TEXTS if text] * 2000 + [big, "after", big[:2_500_001]] + [text for text in TEXTS if text]
+    )
+    strings = pa.array(texts, pa.string())
+    offsets = np.frombuffer(strings.buffers()[1], dtype=np.int32)[: len(strings) + 1].astype(np.int64)
+    data = np.frombuffer(strings.buffers()[2], dtype=np.uint8)
+    wide_values, wide_offsets = patched._encode_offsets_with_eos(offsets, data, 151645)
+    pieces = patched._encode_offsets_with_eos_chunks(offsets, data, 151645)
+    assert len(pieces) > 1
+    assert all(values.dtype == np.int32 and row_offsets.dtype == np.int32 for values, row_offsets in pieces)
+    assert all(row_offsets[0] == 0 and row_offsets[-1] == len(values) for values, row_offsets in pieces)
+    assert np.array_equal(np.concatenate([values for values, _ in pieces]), wide_values)
+    starts = np.cumsum([0] + [len(values) for values, _ in pieces[:-1]])
+    joined = np.concatenate(
+        [[0]] + [row_offsets[1:] + start for (_, row_offsets), start in zip(pieces, starts, strict=True)]
+    )
+    assert np.array_equal(joined, wide_offsets)
+    assert patched._encode_offsets_with_eos_chunks(offsets, data, 2**31) is None
 
 
 @needs_patched_extension
