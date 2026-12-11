@@ -4,7 +4,7 @@
 # model's tokenizer files at its revision) and the map worker count (HALO_DATASET_NUM_PROC); neither is a key here.
 input: /tmp/reference/results/inkling2-small-tokenization-cpu16/sample/warm-up-base/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
 output: /tmp/reference/results/inkling2-small-tokenization-cpu16/sample/warm-up-base/output/prepared
-model_name_or_path: /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--thinkingmachines--Inkling-2-Small/snapshots/885d78bfca61a7e9a498e33cfa7ad35850533b8c
+model_name_or_path: /__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--thinkingmachines--Inkling-2-Small/snapshots/885d78bfca61a7e9a498e33cfa7ad35850533b8c
 mode: text
 text_field: text
 append_eos: true
