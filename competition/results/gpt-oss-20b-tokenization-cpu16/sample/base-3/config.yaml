@@ -4,7 +4,7 @@
 # model's tokenizer files at its revision) and the map worker count (HALO_DATASET_NUM_PROC); neither is a key here.
 input: /tmp/reference/results/gpt-oss-20b-tokenization-cpu16/sample/base-3/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
 output: /tmp/reference/results/gpt-oss-20b-tokenization-cpu16/sample/base-3/output/prepared
-model_name_or_path: /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee
+model_name_or_path: /__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee
 mode: text
 text_field: text
 append_eos: true

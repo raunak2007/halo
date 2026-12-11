@@ -1,13 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 0.288,
- "load_s": 0.102,
- "cpu_seconds": 3.56,
+ "tokenize_s": 0.236,
+ "load_s": 0.079,
+ "cpu_seconds": 3.03,
  "cgroup_cpu_seconds": null,
  "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 100674116,
- "tokens_per_second": 350108640.69973093,
+ "tokens_per_second": 427063798.46629214,
  "content_sha256": "ea1f4b362cba9fb02f5bdd1b1b4f13241bd0a8a33cf168711b65f74480ceb70c",
  "batch_digests": {
   "0": [
@@ -450,12 +450,12 @@
   "RAYON_NUM_THREADS": null,
   "OMP_NUM_THREADS": "20"
  },
- "tokenizer": "/__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee",
+ "tokenizer": "/__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--openai--gpt-oss-20b/snapshots/6cee5e81ee83917806bbde320786a8fb61efebee",
  "tokenizer_sha256": "5d166cf76a735006c818d9bbd4e4052ec03011c243969a1b6d6697685bc77b70",
  "tokenizer_backend": "hf",
  "max_length": 4096,
  "packing_strategy": "bfd",
- "halo_commit": "9545b8c2822ea9a1f5aa66fc98a244fd90368f92",
+ "halo_commit": "51314dd2a2fb73c3ae600321b0f975d70c750e76",
  "versions": {
   "python": "3.12.3",
   "transformers": "5.24.1",
@@ -466,5 +466,5 @@
  "world_size": null,
  "gpu_name": null,
  "script": "scripts/before_training/prepare_dataset.py",
- "config_sha256": "6e8acd8df3ba6bd4bd1fdc44d7e45306fcab8c3fb641e86c6a726b19a5ee9e97"
+ "config_sha256": "6cf2764c06167ad7b95b33ef0e15a402c6f20f80892ba7c58ca2a93f3b44a6ea"
 }
