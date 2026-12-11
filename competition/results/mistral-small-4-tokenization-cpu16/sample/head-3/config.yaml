@@ -4,7 +4,7 @@
 # model's tokenizer files at its revision) and the map worker count (HALO_DATASET_NUM_PROC); neither is a key here.
 input: /tmp/reference/results/mistral-small-4-tokenization-cpu16/sample/head-3/input/HuggingFaceFW--fineweb-edu-87f09149ef47-100000.parquet
 output: /tmp/reference/results/mistral-small-4-tokenization-cpu16/sample/head-3/output/prepared
-model_name_or_path: /__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--mistralai--Mistral-Small-4-119B-2603/snapshots/a11f36bebf709121056b1dbcc943d1c6afbe494d
+model_name_or_path: /__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--mistralai--Mistral-Small-4-119B-2603/snapshots/a11f36bebf709121056b1dbcc943d1c6afbe494d
 mode: text
 text_field: text
 append_eos: true

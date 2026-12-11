@@ -1,13 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 27.296,
- "load_s": 2.628,
- "cpu_seconds": 312.98,
+ "tokenize_s": 26.221,
+ "load_s": 2.995,
+ "cpu_seconds": 296.73,
  "cgroup_cpu_seconds": null,
  "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 104641091,
- "tokens_per_second": 3833527.724769084,
+ "tokens_per_second": 3990723.825158944,
  "content_sha256": "2302182d59ddcbff38381957cfbe464e72e473f94ac58835da16a0c783154a82",
  "batch_digests": {
   "0": [
@@ -450,7 +450,7 @@
   "RAYON_NUM_THREADS": null,
   "OMP_NUM_THREADS": "20"
  },
- "tokenizer": "/__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--mistralai--Mistral-Small-4-119B-2603/snapshots/a11f36bebf709121056b1dbcc943d1c6afbe494d",
+ "tokenizer": "/__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--mistralai--Mistral-Small-4-119B-2603/snapshots/a11f36bebf709121056b1dbcc943d1c6afbe494d",
  "tokenizer_sha256": "c97c4d00511df22846e9a39c2f164de0716f63188ad7874fe29e67283920110c",
  "tokenizer_backend": "hf",
  "max_length": 4096,
@@ -466,5 +466,5 @@
  "world_size": null,
  "gpu_name": null,
  "script": "scripts/before_training/prepare_dataset.py",
- "config_sha256": "c24034461b96951ec8cd13a86f0dff867fdaf0bd62b489c7d4559dcdee796192"
+ "config_sha256": "0790d553b7d343599e304de9617eb1a7694ad267ce61cff2edd95b6cfd7adfeb"
 }
