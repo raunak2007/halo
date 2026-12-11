@@ -10,7 +10,7 @@ toolchain=nightly-2026-07-21
 sdist=https://files.pythonhosted.org/packages/64/f6/ba85ab3fb76d27b8e9babf0244617ca3d4de331d5c0eabe413f1e297d278/gigatoken-0.9.0.tar.gz
 sdist_sha256=5053ab0f5dcb03430d41951c120bf6a96531048741ff611f3e265ac4ac1aa52f
 # The committed halo_gigatoken_rs.abi3.so: a rebuild must match it bit for bit.
-so_sha256=caa4eaab7ccba8fc724058035cf69522a348bfdff7cbeaa25829fc6375b1dcd6
+so_sha256=c6b243fa75c9233028f29f5ddb10a785880f0884a3bb6ad231a9457a097f4ef1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 command -v cargo >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$toolchain"
