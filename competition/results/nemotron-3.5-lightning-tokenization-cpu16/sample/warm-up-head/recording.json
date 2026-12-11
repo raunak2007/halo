@@ -1,13 +1,13 @@
 {
  "mode": "tokenization",
- "tokenize_s": 0.28,
- "load_s": 0.088,
- "cpu_seconds": 3.88,
+ "tokenize_s": 0.286,
+ "load_s": 0.087,
+ "cpu_seconds": 3.91,
  "cgroup_cpu_seconds": null,
  "cgroup_outside_run": null,
  "tokenized_rows": 100000,
  "total_tokens": 104641092,
- "tokens_per_second": 373220268.555222,
+ "tokens_per_second": 365615120.4760324,
  "content_sha256": "f6aa78075f564e8613b6ae08cf685a05d70a7bf597e2ace2ef23305636bce804",
  "batch_digests": {
   "0": [
@@ -450,12 +450,12 @@
   "RAYON_NUM_THREADS": null,
   "OMP_NUM_THREADS": "20"
  },
- "tokenizer": "/__modal/volumes/vo-cSqO5SugfOljB5lpheki1z/hf/hub/models--nvidia--NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/snapshots/a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+ "tokenizer": "/__modal/volumes/vo-BHGCMIOdUbZyNeSbKCSAQB/hf/hub/models--nvidia--NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16/snapshots/a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
  "tokenizer_sha256": "09cb931bc995f3c3241983c8f224d7a0ba02a985f529216f32ebc1866f8d6ae1",
  "tokenizer_backend": "hf",
  "max_length": 4096,
  "packing_strategy": "bfd",
- "halo_commit": "329719e616823719df341adaa8a3dbda8750f789",
+ "halo_commit": "7fe93cb847e560065c3872c8ebb01f6d714f8126",
  "versions": {
   "python": "3.12.3",
   "transformers": "5.24.1",
@@ -466,5 +466,5 @@
  "world_size": null,
  "gpu_name": null,
  "script": "scripts/before_training/prepare_dataset.py",
- "config_sha256": "1bef92f66da8b1572c11c47ea0acaef5b4ceb8687fa529bd23c15ed442ef71e0"
+ "config_sha256": "cca1c292d3b753132a0cb7914b36aabf53701b61327fef479e45af8c212bd6e8"
 }
