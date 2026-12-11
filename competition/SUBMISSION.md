@@ -54,7 +54,7 @@ python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu
 
 <!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
 
-The row needs no GPU and runs on CPU only; the manifest says 1 GPU because the README asks for that on a tokenization row. We measured on a Modal CPU container with 20 vCPU requested and 16 pinned. Modal does not expose the CPU model. The command takes under 2 minutes from an empty scratch root and HF cache, the model download and data build included.
+The row needs no GPU and runs on CPU only; the manifest says 1 GPU because the README asks for that on a tokenization row. We measured on a Modal CPU container with 20 vCPU and 64 GiB of memory requested, 36 CPUs visible, and 16 map workers pinned to CPUs 0-15. Modal does not expose the CPU model (`lscpu` says unknown). `run.hardware` is empty, as the competition's FAQ asks for a CPU-only row. The command takes under 2 minutes from an empty scratch root and HF cache, the model download and data build included.
 
 ## What it builds on
 

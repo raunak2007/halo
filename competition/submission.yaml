@@ -57,7 +57,7 @@ run:
   command: "python scripts/benchmarks/reference/compare.py measure qwen3-4b-tokenization-cpu16"       # ONE command that reproduces your result
   config: "scripts/benchmarks/reference/configs/preparation-fineweb-edu.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: "Modal CPU container, 20 vCPU requested (36 visible, model not exposed: lscpu says unknown), 16 pinned map workers; no GPU"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes: 2     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
