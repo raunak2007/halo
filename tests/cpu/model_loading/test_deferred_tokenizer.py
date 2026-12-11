@@ -461,7 +461,7 @@ def test_a_rank_less_byte_level_audit_builds_on_a_thread_and_its_rust_eos_pass_b
     texts.append(f"before {tokenizer.eos_token} after")
     eos_id = tokenizer.eos_token_id
     rows = tb.audited_gigatoken_encoder(tokenizer, native).encode_strings_with_eos(pa.array(texts), eos_id, 4)
-    assert rows.num_chunks == 4
+    assert rows.type == pa.list_(pa.int32())
     assert rows.to_pylist() == [ids + [eos_id] for ids in tokenizer(texts, add_special_tokens=False)["input_ids"]]
 
 
