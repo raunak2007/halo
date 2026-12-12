@@ -4,13 +4,16 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
+import pyarrow as pa
 from transformers import PreTrainedTokenizer
 
 from halo.data.chat_render import (
+    build_rendered_encoder,
     render_chat_template,
     render_conversation,
     tokenize_rendered,
     tokenize_training_conversation,
+    tokenize_training_conversations,
 )
 from halo.data.conversation import (
     TEMPLATE_COLUMN_KNOBS,
@@ -19,6 +22,7 @@ from halo.data.conversation import (
     resolve_json_value,
 )
 from halo.data.pipeline.rejected_rows import build_rejection_row
+from halo.model_loading.tokenizer_backend import build_batch_encoder
 from halo.models.introspection.context_window import is_bounded_length
 
 _TEXT_RENDER_KNOBS = (
@@ -152,31 +156,84 @@ def build_chat_row_processor(
     return process_row
 
 
+def build_chat_batch_processor(
+    tokenizer: PreTrainedTokenizer,
+    max_length: int,
+    conversation_field: str,
+    system_prompt: str | None = None,
+    model_supports_system_role: bool = True,
+    interleaved_thinking: bool = False,
+    tools_field: str | None = None,
+    reasoning_effort_field: str | None = None,
+    *,
+    eos_token_ids: frozenset[int],
+) -> Callable[[dict[str, list]], dict[str, list]]:
+    """Batched map (``batched=True``) emitting the training rows :func:`build_chat_row_processor` emits: a batch's
+    renders encode together (:func:`build_rendered_encoder`), and a row over ``max_length`` becomes the typed
+    rejection row."""
+    none_example = build_rejection_row(tokenizer, truncation=True, padding=False, max_length=max_length)
+    tokenize_rows = functools.partial(
+        tokenize_training_conversations,
+        tokenizer,
+        eos_token_ids=eos_token_ids,
+        encode_rendered=build_rendered_encoder(tokenizer),
+        conversation_field=conversation_field,
+        system_prompt=system_prompt,
+        model_supports_system_role=model_supports_system_role,
+        interleaved_thinking=interleaved_thinking,
+        tools_field=tools_field,
+        reasoning_effort_field=reasoning_effort_field,
+    )
+
+    def process_batch(batch: dict[str, list]) -> dict[str, list]:
+        rows = [dict(zip(batch, values, strict=True)) for values in zip(*batch.values(), strict=True)]
+        conversations = [resolve_json_value(row[conversation_field]) for row in rows]
+        encodings = [
+            encoded if len(encoded["input_ids"]) <= max_length else none_example.copy()
+            for encoded in tokenize_rows(conversations, rows)
+        ]
+        return {column: [encoded[column] for encoded in encodings] for column in none_example}
+
+    return process_batch
+
+
 def build_text_row_processor(
     tokenizer: PreTrainedTokenizer,
     max_length: int,
     text_field: str = "text",
     append_eos: bool = True,
     truncate: bool = True,
-) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    """Row map for raw-text (pretraining) documents: a trailing EOS per document so packing keeps boundaries, the typed
-    rejection row for empty text. ``truncate=False`` when packing leaves the overflow to the strategy (``bfd_split``
-    keeps it, ``bfd`` drops it)."""
+) -> Callable[[dict[str, list]], dict[str, list]]:
+    """Batched map (``batched=True``) for raw-text (pretraining) documents: a trailing EOS per document so packing keeps
+    boundaries. Empty text is dropped inside the map, so no rejection row or filter pass follows it. ``truncate=False``
+    when packing leaves the overflow to the strategy (``bfd_split`` keeps it, ``bfd`` drops it); the pack drops
+    ``attention_mask``, so only a truncated bake carries one."""
     eos_id = tokenizer.eos_token_id
+    add_eos = append_eos and eos_id is not None
+    # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
+    cap = max_length - 1 if add_eos else max_length
+    encode = build_batch_encoder(tokenizer)
+    # A packed bake's rows go to the writer as one Arrow column when the encoder builds it, with no Python int per token.
+    encode_with_eos = getattr(encode, "encode_with_eos", None) if add_eos and not truncate else None
 
-    def process_row(row: dict[str, Any]) -> dict[str, Any]:
-        text = row.get(text_field)
-        if not isinstance(text, str) or not text:
-            return build_rejection_row()
-        ids = tokenizer(text, add_special_tokens=False, truncation=False)["input_ids"]
-        add_eos = append_eos and eos_id is not None
-        # Reserve the last slot for EOS before appending, so an at/over-max_length doc keeps its EOS.
+    def process_batch(batch: dict[str, list]) -> dict[str, list] | pa.Table:
+        texts = [text for text in batch[text_field] if isinstance(text, str) and text] if text_field in batch else []
+        if encode_with_eos is not None:
+            return pa.table({"input_ids": encode_with_eos(texts, eos_id)})
+        rows = encode(texts) if texts else []
         if truncate:
-            cap = max_length - 1 if add_eos else max_length
-            if len(ids) > cap:
-                ids = ids[:cap]
+            rows = [ids[:cap] if len(ids) > cap else ids for ids in rows]
         if add_eos:
-            ids = ids + [eos_id]
-        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+            for ids in rows:
+                ids.append(eos_id)
+        if not truncate:
+            return {"input_ids": rows}
+        return {"input_ids": rows, "attention_mask": [[1] * len(ids) for ids in rows]}
 
-    return process_row
+    # A bake that can skip the map reads these: the encoder that builds Arrow rows and its EOS, or None where the
+    # rows need the map.
+    process_batch.arrow_encoder = (
+        encode if encode_with_eos is not None and hasattr(encode, "encode_column_with_eos") else None
+    )
+    process_batch.eos_id = eos_id
+    return process_batch
