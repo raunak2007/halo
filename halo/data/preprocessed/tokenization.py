@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 import torch
-from datasets import Dataset, Features
+from datasets import Dataset, Features, List, Value
 from jinja2 import TemplateError
 from PIL import UnidentifiedImageError
 from PIL.Image import DecompressionBombError
@@ -22,10 +22,12 @@ from halo.data.completion_spans import (
 )
 from halo.data.conversation import TEMPLATE_COLUMN_KNOBS, reject_unsupported_media_parts, resolve_json_value
 from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map, resolve_map_num_proc
+from halo.data.pipeline.map_cache_key import map_cache_file_name, stamp_cache_key
 from halo.data.pipeline.rejected_rows import is_valid_example, report_rejected_rows
-from halo.data.pipeline.text_rows import build_chat_row_processor, build_text_row_processor, text_render_kwargs
+from halo.data.pipeline.text_rows import build_chat_batch_processor, build_text_row_processor, text_render_kwargs
 from halo.data.pipeline.vlm_rows import build_vlm_history
 from halo.data.preprocessed.metadata import PreprocessingConfig
+from halo.data.preprocessed.native_text_bake import native_text_bake
 from halo.data.turn_markers import resolve_eos_token_ids, tokenize_response_template
 from halo.data.vlm_render import (
     VLM_GRID_COLUMNS,
@@ -35,8 +37,15 @@ from halo.data.vlm_render import (
     run_vlm_processor,
 )
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.model_loading.deferred_tokenizer import DeferredTokenizer, resolve_deferred_tokenizer
+from halo.model_loading.early_text_encode import release_early_text_encode_holds
+from halo.model_loading.glibc_heap import restore_glibc_heap
 from halo.model_loading.model_preparation import find_generation_config
-from halo.model_loading.tokenizer_backend import install_processor_backend, resolve_tokenizer_backend
+from halo.model_loading.tokenizer_backend import (
+    audited_gigatoken_encoder,
+    install_processor_backend,
+    resolve_tokenizer_backend,
+)
 from halo.model_loading.tokenizer_setup import (
     record_special_token_id,
     reject_unrendered_reasoning_effort,
@@ -111,15 +120,18 @@ def _drop_rejected_rows(
     stage: str,
     cause: str,
     context: str,
+    original_len: int | None = None,
 ) -> Dataset:
-    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``."""
-    original_len = len(tokenized)
-    tokenized = coordinated_filter(
-        tokenized,
-        is_valid_example,
-        desc=f"filtering {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-    )
+    """Refuses a split that lost every row: a config error, and ``cause`` names the ones that apply to ``stage``.
+    ``original_len`` is the input's row count when the map already dropped its rejected rows: no filter pass runs."""
+    if original_len is None:
+        original_len = len(tokenized)
+        tokenized = coordinated_filter(
+            tokenized,
+            is_valid_example,
+            desc=f"filtering {split_name}",
+            num_proc=resolve_map_num_proc(config.num_proc),
+        )
     filtered_len = len(tokenized)
 
     if original_len > 0 and filtered_len == 0:
@@ -152,10 +164,21 @@ def _reject_fully_masked_labels(tokenized: Dataset, split_name: str) -> None:
         )
 
 
+def _map_kwargs(config: PreprocessingConfig) -> dict[str, Any]:
+    """Both maps are batched. The raw-text map drops empty rows itself, so pinned features keep a worker whose batch is
+    all empty from inferring a ``null`` column; a chat batch always emits a typed row per input."""
+    if config.mode != "text":
+        return {"batched": True}
+    columns = {"input_ids": List(Value("int64"))}
+    if not config.pack_sequences:
+        columns["attention_mask"] = List(Value("int64"))
+    return {"batched": True, "features": Features(columns)}
+
+
 def _row_processor(
     config: PreprocessingConfig, tokenizer: PreTrainedTokenizer, eos_token_ids: frozenset[int] | None
 ) -> Callable:
-    """A packed raw-text artifact leaves the overflow to the strategy."""
+    """A packed raw-text artifact leaves the overflow to the strategy; both processors are batched."""
     if config.mode == "text":
         return build_text_row_processor(
             tokenizer=tokenizer,
@@ -164,10 +187,9 @@ def _row_processor(
             append_eos=config.append_eos,
             truncate=not config.pack_sequences,
         )
-    return build_chat_row_processor(
+    return build_chat_batch_processor(
         tokenizer=tokenizer,
         max_length=config.max_length,
-        add_generation_prompt=False,
         eos_token_ids=eos_token_ids,
         **text_render_kwargs(config),
     )
@@ -214,6 +236,60 @@ def _bake_labels(
     )
 
 
+def _native_text_bake(
+    dataset: Dataset, processor: Callable, config: PreprocessingConfig, desc: str, map_kwargs: dict[str, Any]
+) -> Dataset | None:
+    """The rows of a packed raw-text bake whose processor builds Arrow rows, encoded in one call over the column and
+    keyed as the map would key them; ``None`` keeps the map (see :func:`native_text_bake`)."""
+    encoder = getattr(processor, "arrow_encoder", None)
+    if config.mode != "text" or encoder is None:
+        return None
+    cache_name = map_cache_file_name("map", processor, dataset, desc, map_kwargs)
+    tokenized = native_text_bake(
+        dataset, config.text_field, encoder, processor.eos_id, cache_name.removesuffix(".arrow")[-64:]
+    )
+    if tokenized is not None:
+        stamp_cache_key(tokenized, cache_name)
+    return tokenized
+
+
+def _deferred_text_bake(
+    dataset: Dataset, tokenizer: DeferredTokenizer, config: PreprocessingConfig, desc: str, map_kwargs: dict[str, Any]
+) -> Dataset | None:
+    """A packed raw-text bake of an audited tokenizer by its checked gigatoken encoder, without loading the tokenizer;
+    ``None`` where this path does not apply, which leaves the bake to the loaded one. glibc's heap, padded for it when
+    the stand-in was made, goes back to its defaults either way."""
+    try:
+        return _audited_text_bake(dataset, tokenizer, config, desc, map_kwargs)
+    finally:
+        restore_glibc_heap()
+
+
+def _audited_text_bake(
+    dataset: Dataset, tokenizer: DeferredTokenizer, config: PreprocessingConfig, desc: str, map_kwargs: dict[str, Any]
+) -> Dataset | None:
+    if (
+        config.mode != "text"
+        or not (config.pack_sequences and config.append_eos)
+        or config.tokenizer_backend != "hf"
+        or config.train_on_completions_only
+        or config.reasoning_effort_field
+    ):
+        return None
+    if (native := tokenizer.native_encoder()) is None:
+        return None
+    audited = tokenizer.audited
+    extras = {"tokenizer": audited.snapshot, "text_field": config.text_field}
+    cache_name = map_cache_file_name("map", _deferred_text_bake, dataset, desc, map_kwargs, extras)
+    encoder = audited_gigatoken_encoder(tokenizer, native)
+    tokenized = native_text_bake(
+        dataset, config.text_field, encoder, audited.eos_token_id, cache_name.removesuffix(".arrow")[-64:]
+    )
+    if tokenized is not None:
+        stamp_cache_key(tokenized, cache_name)
+    return tokenized
+
+
 def tokenize_dataset(
     dataset: Dataset,
     tokenizer: PreTrainedTokenizer,
@@ -225,20 +301,30 @@ def tokenize_dataset(
     """Input_ids and attention_mask, plus labels under ``train_on_completions_only``; resolves unset terminators.
     Refuses ``reasoning_effort_field`` under a template that renders no level, as run setup does, since a run training
     the baked rows renders none of them."""
-    reject_unrendered_reasoning_effort(tokenizer, config.reasoning_effort_field)
-    tokenizer = resolve_tokenizer_backend(tokenizer, config.tokenizer_backend)
-    if config.mode != "text" and eos_token_ids is None:
-        eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
-
+    desc = f"tokenizing {split_name}"
+    # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
+    map_kwargs = {"remove_columns": list(dataset.column_names), **_map_kwargs(config)}
     logger.info(f"Tokenizing {split_name} split ({len(dataset)} examples)...")
-    tokenized = coordinated_map(
-        dataset,
-        _row_processor(config, tokenizer, eos_token_ids),
-        desc=f"tokenizing {split_name}",
-        num_proc=resolve_map_num_proc(config.num_proc),
-        # Every source column goes, as at runtime: a source `labels` column would otherwise be baked as targets.
-        remove_columns=list(dataset.column_names),
-    )
+    tokenized = None
+    try:
+        if type(tokenizer) is DeferredTokenizer:
+            tokenized = _deferred_text_bake(dataset, tokenizer, config, desc, map_kwargs)
+            if tokenized is None:
+                tokenizer = resolve_deferred_tokenizer(tokenizer)
+        reject_unrendered_reasoning_effort(tokenizer, config.reasoning_effort_field)
+        tokenizer = resolve_tokenizer_backend(tokenizer, config.tokenizer_backend)
+        if config.mode != "text" and eos_token_ids is None:
+            eos_token_ids = resolve_label_eos_token_ids(config, tokenizer)
+
+        if tokenized is None:
+            processor = _row_processor(config, tokenizer, eos_token_ids)
+            tokenized = _native_text_bake(dataset, processor, config, desc, map_kwargs)
+    finally:
+        release_early_text_encode_holds()  # an early encode the native bakes did not take keeps no file mapped
+    if tokenized is None:
+        tokenized = coordinated_map(
+            dataset, processor, desc=desc, num_proc=resolve_map_num_proc(config.num_proc), **map_kwargs
+        )
     tokenized = _drop_rejected_rows(
         tokenized,
         config,
@@ -249,6 +335,7 @@ def tokenize_dataset(
             "assistant_message_template that does not match the rendered assistant turn"
         ),
         context=f"tokenization of '{split_name}' (rows over max_length={config.max_length})",
+        original_len=len(dataset) if config.mode == "text" else None,
     )
     tokenized = _bake_labels(tokenized, tokenizer, config, split_name, eos_token_ids)
     _reject_fully_masked_labels(tokenized, split_name)
