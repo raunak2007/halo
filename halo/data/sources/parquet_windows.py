@@ -354,8 +354,8 @@ def _native_decode(
 
 def decode_pieces() -> int:
     """How many runs of pages a column chunk decodes in for a consumer that takes it piece by piece
-    (``HALO_DECODE_PIECES``, default 4): more pieces start the consumer sooner and pay more per-call overhead."""
-    return max(1, env_int("HALO_DECODE_PIECES", 4))
+    (``HALO_DECODE_PIECES``, default 2): more pieces start the consumer sooner and pay more per-call overhead."""
+    return max(1, env_int("HALO_DECODE_PIECES", 2))
 
 
 def _page_runs(specs: list[tuple[int, int, int, int, int]], count: int) -> list[list[tuple[int, int, int, int, int]]]:
