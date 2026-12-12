@@ -27,9 +27,9 @@
  ],
  "warm_up": "run",
  "base_commit": "db5cca3f2f529557a50dc9c76d116469dfbbdb32",
- "head_commit": "59c548a74d2bdea8d23b9de611daece994677e35",
+ "head_commit": "e33a4cc5b81e2b160e93bc2f933fa23e32608773",
  "head": {
-  "commit": "59c548a74d2bdea8d23b9de611daece994677e35",
+  "commit": "e33a4cc5b81e2b160e93bc2f933fa23e32608773",
   "modified": true,
   "changes_sha256": "bcdea3283addf49d707ff211795a68365d9892e52035ac7657c047d4478b002c"
  },
@@ -368,79 +368,79 @@
    "fit_problems": [],
    "base_fits": true,
    "head_fits": true,
-   "base_rate": 3679827.3411745634,
+   "base_rate": 3664580.296011341,
    "base_repeats": [
-    3603224.792454727,
-    3679827.3411745634,
-    3712365.6737391255
+    3664580.296011341,
+    3584046.6223614477,
+    3712184.738798579
    ],
-   "base_launch_seconds": 55.5,
-   "base_cpu_share": 0.6994206466719466,
+   "base_launch_seconds": 55.4,
+   "base_cpu_share": 0.6899854553194508,
    "base_cgroup_cpu_share": null,
    "base_launches": [
     {
-     "tokens_per_second": 3603224.792454727,
-     "tokenize_s": 29.041,
-     "cpu_seconds": 324.99,
-     "launch_seconds": 55.5,
+     "tokens_per_second": 3664580.296011341,
+     "tokenize_s": 28.555,
+     "cpu_seconds": 316.7,
+     "launch_seconds": 55.4,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/nemotron-fixed-1797038346/sample/base-1"
+     "dir": "/vol/results/land-nemotron-1797104945/sample/base-1"
     },
     {
-     "tokens_per_second": 3679827.3411745634,
-     "tokenize_s": 28.436,
-     "cpu_seconds": 319.83,
-     "launch_seconds": 54.6,
+     "tokens_per_second": 3584046.6223614477,
+     "tokenize_s": 29.196,
+     "cpu_seconds": 311.68,
+     "launch_seconds": 54.5,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/nemotron-fixed-1797038346/sample/base-2"
+     "dir": "/vol/results/land-nemotron-1797104945/sample/base-2"
     },
     {
-     "tokens_per_second": 3712365.6737391255,
-     "tokenize_s": 28.187,
-     "cpu_seconds": 313.76,
-     "launch_seconds": 55.5,
+     "tokens_per_second": 3712184.738798579,
+     "tokenize_s": 28.189,
+     "cpu_seconds": 311.2,
+     "launch_seconds": 57.1,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/nemotron-fixed-1797038346/sample/base-3"
+     "dir": "/vol/results/land-nemotron-1797104945/sample/base-3"
     }
    ],
-   "head_rate": 387306637.12511384,
+   "head_rate": 391628857.3547503,
    "head_repeats": [
-    387306637.12511384,
-    398283326.94872725,
-    372615264.49294144
+    391308620.64681727,
+    396861868.7603551,
+    391628857.3547503
    ],
-   "head_launch_seconds": 30.7,
-   "head_cpu_share": 0.7343155893536121,
+   "head_launch_seconds": 32.7,
+   "head_cpu_share": 0.8380681818181818,
    "head_cgroup_cpu_share": null,
    "head_launches": [
     {
-     "tokens_per_second": 387306637.12511384,
-     "tokenize_s": 0.27,
-     "cpu_seconds": 3.12,
-     "launch_seconds": 30.4,
+     "tokens_per_second": 391308620.64681727,
+     "tokenize_s": 0.267,
+     "cpu_seconds": 3.82,
+     "launch_seconds": 33.3,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/nemotron-fixed-1797038346/sample/head-1"
+     "dir": "/vol/results/land-nemotron-1797104945/sample/head-1"
     },
     {
-     "tokens_per_second": 398283326.94872725,
-     "tokenize_s": 0.263,
-     "cpu_seconds": 3.09,
-     "launch_seconds": 30.7,
+     "tokens_per_second": 396861868.7603551,
+     "tokenize_s": 0.264,
+     "cpu_seconds": 3.54,
+     "launch_seconds": 32.7,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/nemotron-fixed-1797038346/sample/head-2"
+     "dir": "/vol/results/land-nemotron-1797104945/sample/head-2"
     },
     {
-     "tokens_per_second": 372615264.49294144,
-     "tokenize_s": 0.281,
-     "cpu_seconds": 3.46,
-     "launch_seconds": 32.1,
+     "tokens_per_second": 391628857.3547503,
+     "tokenize_s": 0.267,
+     "cpu_seconds": 3.56,
+     "launch_seconds": 32.3,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/nemotron-fixed-1797038346/sample/head-3"
+     "dir": "/vol/results/land-nemotron-1797104945/sample/head-3"
     }
    ],
-   "noise_margin": 0.09831594075339702,
+   "noise_margin": 0.052705183253836205,
    "within_noise": false,
-   "speedup": 105.2513069815633,
+   "speedup": 106.86867955411238,
    "checks": {
     "inputs": {
      "pass": true,
@@ -479,25 +479,25 @@
     "cold_launches": {
      "limit": 4.0,
      "base": {
-      "warm_up_s": 35.02,
-      "measured_median_s": 28.436,
-      "ratio": 1.232,
-      "warm_up_launch_s": 62.6
+      "warm_up_s": 28.169,
+      "measured_median_s": 28.555,
+      "ratio": 0.986,
+      "warm_up_launch_s": 57.0
      },
      "head": {
-      "warm_up_s": 0.309,
-      "measured_median_s": 0.27,
-      "ratio": 1.144,
-      "warm_up_launch_s": 37.7
+      "warm_up_s": 0.271,
+      "measured_median_s": 0.267,
+      "ratio": 1.015,
+      "warm_up_launch_s": 33.0
      },
      "problems": [],
      "pass": true
     },
     "whole_launch": {
-     "clock_saved_s": 28.17,
-     "launch_saved_s": 24.8,
-     "needed_s": 11.12,
-     "margin_s": 13.68,
+     "clock_saved_s": 28.29,
+     "launch_saved_s": 22.7,
+     "needed_s": 11.22,
+     "margin_s": 11.48,
      "problems": [],
      "pass": true
     }
@@ -505,14 +505,14 @@
   }
  ],
  "verdict": {
-  "gain": 105.25130698156335,
+  "gain": 106.86867955411239,
   "points_measured": 1,
   "points_outside_noise": 1,
   "points_fit_on_head_only": [],
   "failed": [],
   "pass": true
  },
- "wall_seconds": 433.7,
- "launch_seconds": 348.0,
+ "wall_seconds": 532.8,
+ "launch_seconds": 355.3,
  "launches": 8
 }

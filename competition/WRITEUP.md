@@ -6,14 +6,17 @@ Code: https://github.com/raunak2007/halo/tree/opt-nemotron
 
 ## Result
 
-On the Nemotron 3.5 Lightning reference row, our change speeds up Halo's tokenize stage by **105.25x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+On the Nemotron 3.5 Lightning reference row, our change speeds up Halo's tokenize stage by **106.87x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
-| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.68 M | 387.31 M | **105.251x** |
+| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.66 M | 391.63 M | **106.869x** |
+| before the decode/encode overlap: `f0576e3d` (measured as its App copy, `59c548a7`) vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.68 M | 387.31 M | 105.251x |
 | earlier: `7fe93cb8` vs base `db5cca3f`, Dec 2 kit, clean checkout, every file present | 3.75 M | 444.82 M | 118.686x |
 | the same commit, a second run | 3.47 M | 409.02 M | 118.000x |
 | the version before the int32 rows (`329719e6`) | 3.17 M | 396.58 M | 125.024x |
+
+This commit adds the page decode handing the text column over in two pieces and the extension joined by sendfile, and encodes a text column of more than 2 GiB, which the version before it (`f0576e3d`, 105.251x, now under `earlier-59c548a7/`) refused. Against that version, launched in turns in one container for 20 rounds and again in a second container for 30, the tokenize clock was faster by +10.5 ms (+3.7%) median per round, 95% bootstrap interval +4.0 to +15.5 ms, above zero in each container alone as well, with identical batch digests in every launch. Base throughput varies about 15% between Modal containers, so the two official runs are not compared with each other.
 
 The patched gigatoken extension was over 10 MB. The App's copy of a submission leaves out any file over 10 MB, and without it the bake falls back to the stock gigatoken. It now ships in parts of at most 9 MB, joined in memory at load (`halo/model_loading/file_parts.py`), with the same bytes. The result above was measured on Modal with every file over 10 MB left out, as the App copies the branch. The measured files are this commit's, without the kit's `interpreter.json` records. The earlier result (118.686x, `7fe93cb8`), measured in another container with every file present, is under `earlier-7fe93cb8/`. This branch squashes its history into one commit to keep its changed files under 100 MB. The commits named here are on `ratuls-changes/opt-nemotron-history`.
 
