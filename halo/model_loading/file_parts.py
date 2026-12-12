@@ -25,6 +25,12 @@ def find_file_parts(path: Path) -> list[Path]:
     return parts
 
 
+def find_file_bytes(path: Path) -> bytes | None:
+    """``path``'s bytes, read whole where it is there, else joined from its parts; None if neither is there."""
+    parts = find_file_parts(path)
+    return b"".join(part.read_bytes() for part in parts) if parts else None
+
+
 def save_split_file(path: Path, data: bytes) -> None:
     """Writes ``data`` to ``path`` whole if it fits in one part, else as ``path``'s parts; removes what the other form
     left there."""
@@ -41,20 +47,28 @@ def save_split_file(path: Path, data: bytes) -> None:
         count += 1
 
 
+def _send_file(fd: int, source: Path) -> None:
+    with open(source, "rb") as file:
+        size, sent = os.fstat(file.fileno()).st_size, 0
+        while sent < size:
+            if not (count := os.sendfile(fd, file.fileno(), sent, size - sent)):
+                raise OSError(f"{source} ended after {sent} of its {size} bytes")
+            sent += count
+
+
 @contextmanager
-def memory_file(sources: list[Path], name: str) -> Iterator[str]:
-    """A path that reads as the files ``sources`` joined in order while the block runs: an anonymous in-memory file
-    (Linux ``memfd_create``) the kernel fills from them (``sendfile``), for a reader that takes a path, such as
-    ``dlopen``. A shared library loaded from it stays mapped after the block."""
+def memory_file(content: bytes | list[Path], name: str) -> Iterator[str]:
+    """A path that reads as ``content`` while the block runs: an anonymous in-memory file (Linux ``memfd_create``)
+    holding the bytes given, or the files given joined in order, which the kernel copies in (``sendfile``), for a reader
+    that takes a path, such as ``dlopen``. A shared library loaded from it stays mapped after the block."""
     fd = os.memfd_create(name, os.MFD_CLOEXEC)
     try:
-        for source in sources:
-            with open(source, "rb") as file:
-                size, sent = os.fstat(file.fileno()).st_size, 0
-                while sent < size:
-                    if not (count := os.sendfile(fd, file.fileno(), sent, size - sent)):
-                        raise OSError(f"{source} ended after {sent} of its {size} bytes")
-                    sent += count
+        if isinstance(content, bytes):
+            with os.fdopen(os.dup(fd), "wb") as out:
+                out.write(content)
+        else:
+            for source in content:
+                _send_file(fd, source)
         yield f"/proc/self/fd/{fd}"
     finally:
         os.close(fd)
