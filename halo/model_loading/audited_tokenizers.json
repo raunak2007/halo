@@ -1,0 +1,31 @@
+{
+  "3e4830c5c22d9cc22b9b379e06fea49040e9df4598f2df8ce00b3a2ea757d27e": {
+    "encoder_tables": null,
+    "encoder_tables_sha256": null,
+    "eos_token": "<eos>",
+    "eos_token_id": 1,
+    "length": 262144,
+    "libraries": {
+      "gigatoken": "0.9.0",
+      "tokenizers": "0.23.1",
+      "transformers": "5.24.1"
+    },
+    "merge_pairs": null,
+    "merge_pairs_sha256": null,
+    "pad_token": "<pad>",
+    "prebuilt_encoder": "3e4830c5c22d9cc22b9b379e06fea49040e9df4598f2df8ce00b3a2ea757d27e.spm",
+    "prebuilt_encoder_sha256": "56d49e0a67e557b26f2800199f729ae9fff38de19426359132df07448812695f",
+    "probe_ids_sha256": "14e1f00d721f91c5a6c6da23b5aa5866bc48e26e03f78685507520c8414ec17c",
+    "probes": [
+      "The quick brown fox jumps over the lazy dog. 12345",
+      "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥",
+      "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
+      "<bos> text between <eos> text between <unk> text between <pad> text between <mask> text between <|audio|> text between <|audio> text between <|image>",
+      "<bos><|turn>user\nbackend probe?<turn|>\n<|turn>model\nbackend probe.<turn|>\n"
+    ],
+    "ranks": null,
+    "ranks_scheme": null,
+    "ranks_sha256": null,
+    "tokenizer_class": "GemmaTokenizer"
+  }
+}
