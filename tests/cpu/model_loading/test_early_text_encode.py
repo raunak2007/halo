@@ -133,7 +133,8 @@ def test_the_load_hands_the_mapping_to_the_encode_and_the_take_releases_it(windo
     assert dataset.cache_files == [], "the load did not keep the table in memory"
     mappings = _held_mappings(encode, windowed_parquet)
     assert all(mapping() is not None for mapping in mappings)
-    assert encode.take(None, dataset.data.table.column("text"), NATIVE, 0) is ROWS
+    rows = encode.take(None, dataset.data.table.column("text"), NATIVE, 0)
+    assert rows is ROWS if prefetch else rows.equals(ROWS)  # a decode in this load feeds its one piece
     _join_release(encode)
     assert all(mapping() is None for mapping in mappings)
 
@@ -197,6 +198,59 @@ def test_the_load_leaves_no_file_descriptor_open(windowed_parquet, mapping_kind)
     hold.clear()
     gc.collect()
     assert len(os.listdir("/dev/fd")) == before
+
+
+PIECES = [pa.array(["a", "bb"]), pa.array(["ccc"]), pa.array(["d", "", "e"])]
+
+
+def _lengths(column: pa.ChunkedArray) -> pa.Array:
+    return pa.array([[len(text)] for text in column.to_pylist()])
+
+
+def _fed() -> EarlyTextEncode:
+    """An encode fed ``PIECES`` in order, each piece encoded to its lengths."""
+    encode = EarlyTextEncode("text", lambda: NATIVE, 0, lambda column: pa.chunked_array([_lengths(column)]))
+    for piece in PIECES:
+        encode.feed(piece)
+    return encode
+
+
+def test_fed_pieces_encode_to_the_rows_of_the_whole_column_in_order():
+    encode, column = _fed(), pa.chunked_array(PIECES)
+    encode.start(None, column)
+    assert encode.take(None, column, NATIVE, 0).to_pylist() == [[1], [2], [3], [1], [0], [1]]
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        pa.chunked_array([pa.array(["a", "bb", "ccc", "d", "", "e"])]),  # the same text over other buffers
+        pa.chunked_array(PIECES[:2]),  # a piece missing
+    ],
+)
+def test_fed_rows_are_declined_for_a_column_that_is_not_the_pieces(column):
+    encode = _fed()
+    encode.start(None, column)
+    assert encode.take(None, column, NATIVE, 0) is None
+
+
+def test_fed_rows_are_declined_for_a_column_read_from_a_file():
+    encode, column = _fed(), pa.chunked_array(PIECES)
+    encode.start("cache.arrow", column)
+    assert encode.take("cache.arrow", column, NATIVE, 0) is None
+
+
+def test_a_failed_piece_declines_the_whole_feed():
+    def encode_or_fail(column: pa.ChunkedArray) -> pa.ChunkedArray:
+        if column.to_pylist() == ["ccc"]:
+            raise RuntimeError("encoder failed")
+        return pa.chunked_array([_lengths(column)])
+
+    encode, column = EarlyTextEncode("text", lambda: NATIVE, 0, encode_or_fail), pa.chunked_array(PIECES)
+    for piece in PIECES:
+        encode.feed(piece)
+    encode.start(None, column)
+    assert encode.take(None, column, NATIVE, 0) is None
 
 
 if __name__ == "__main__":

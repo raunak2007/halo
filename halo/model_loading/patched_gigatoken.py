@@ -20,7 +20,7 @@ from pathlib import Path
 from types import ModuleType
 
 from halo.env import env_flag
-from halo.model_loading.file_parts import find_file_bytes, memory_file
+from halo.model_loading.file_parts import find_file_parts, memory_file
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +86,11 @@ def _load_patched_gigatoken(installed_version: str) -> ModuleType | None:
         or sys.platform != "linux"
         or platform.machine() != "x86_64"
         or not env_flag("HALO_PATCHED_GIGATOKEN", default=True)
-        or (data := find_file_bytes(PATCHED_GIGATOKEN_FILE)) is None
+        or not (parts := find_file_parts(PATCHED_GIGATOKEN_FILE))
     ):
         return None
     try:
-        with memory_file(data, PATCHED_GIGATOKEN_FILE.name) as path:
+        with memory_file(parts, PATCHED_GIGATOKEN_FILE.name) as path:
             loader = importlib.machinery.ExtensionFileLoader("halo_gigatoken_rs", path)
             spec = importlib.util.spec_from_file_location("halo_gigatoken_rs", path, loader=loader)
             assert spec is not None

@@ -6,7 +6,7 @@ import mmap
 import os
 import pickle
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 
 import pyarrow as pa
@@ -44,7 +44,11 @@ from halo.data.sources.s3_dataset_store import load_dataset_from_s3_uri, share_c
 from halo.data.sources.sharded_dataset import ShardedDatasetLoader
 from halo.hardware import available_cpu_count
 from halo.log import info_logger
-from halo.model_loading.early_text_encode import start_early_text_encodes, wants_early_text_encode
+from halo.model_loading.early_text_encode import (
+    early_text_piece_sinks,
+    start_early_text_encodes,
+    wants_early_text_encode,
+)
 from halo.model_loading.gigatoken_process import prefetch_text_bake
 from halo.model_loading.patched_gigatoken import get_running_native_builds
 from halo.runtime.collectives import combine_across_ranks
@@ -94,12 +98,18 @@ def _map_file(path: str) -> pa.Buffer:
 
 
 def _read_row_group(
-    path: str, parquet: pq.ParquetFile, index: int, reserve: int = 0, hold: list[pa.Buffer] | None = None
+    path: str,
+    parquet: pq.ParquetFile,
+    index: int,
+    reserve: int = 0,
+    hold: list[pa.Buffer] | None = None,
+    sinks: Mapping[str, Callable[[pa.Array], None]] | None = None,
 ) -> pa.Table:
     """Row group ``index`` as ``read_row_group`` gives it, its large flat string columns decoded in page windows on
     several threads (pyarrow decodes one column chunk on one thread), the rest the ordinary way; at least ``reserve``
     CPUs are left to native builds. The file mapping the windows read is appended to ``hold``, where given, for the
-    caller to unmap later: unmapping a large file takes milliseconds the decode's consumer would wait."""
+    caller to unmap later: unmapping a large file takes milliseconds the decode's consumer would wait. A column named
+    in ``sinks`` has its pieces passed to its sink as they decode (see ``read_string_column_in_windows``)."""
     threads = max(1, min(available_cpu_count(), os.cpu_count() or 1) - max(reserve, get_running_native_builds()))
     group = parquet.metadata.row_group(index)
     leaves = {group.column(leaf).path_in_schema: leaf for leaf in range(group.num_columns)}
@@ -129,7 +139,9 @@ def _read_row_group(
             if group.column(leaf).total_compressed_size < _WINDOWED_COLUMN_BYTES:
                 continue
             try:
-                windowed[field.name] = read_string_column_in_windows(source, parquet, index, leaf, threads)
+                windowed[field.name] = read_string_column_in_windows(
+                    source, parquet, index, leaf, threads, on_piece=(sinks or {}).get(field.name)
+                )
             except ValueError as error:
                 logger.debug(f"{path}: column {field.name} read whole ({error})")
         if hold is not None and windowed:
@@ -208,7 +220,7 @@ def _load_for_early_encode(path: str, cache_file: str, identity: str) -> Dataset
     group, hold = _take_prefetched(path, identity) or (None, [])
     if group is None or group.schema != parquet.schema_arrow:
         hold = []
-        group = _read_row_group(path, parquet, 0, hold=hold)
+        group = _read_row_group(path, parquet, 0, hold=hold, sinks=early_text_piece_sinks(parquet.schema_arrow))
     # The file stays mapped until the bake takes the encode: unmapping it now would delay the encode's start.
     start_early_text_encodes(None, group, hold)
     hold.clear()
