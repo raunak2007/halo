@@ -1,0 +1,31 @@
+{
+  "2bc637083e400441900c65625c532d5d9b75390079eab128aa31128af1ba1e51": {
+    "encoder_tables": null,
+    "encoder_tables_sha256": null,
+    "eos_token": "<|content_model_end_sampling|>",
+    "eos_token_id": 200006,
+    "length": 200058,
+    "libraries": {
+      "gigatoken": "0.9.0",
+      "tokenizers": "0.23.1",
+      "transformers": "5.24.1"
+    },
+    "merge_pairs": null,
+    "merge_pairs_sha256": null,
+    "pad_token": "<|endoftext|>",
+    "prebuilt_encoder": "2bc637083e400441900c65625c532d5d9b75390079eab128aa31128af1ba1e51.bpe",
+    "prebuilt_encoder_sha256": "166b9e83adf37905ac6d03e17f1ea7da5e0f1b805bce474d732d3e2d6fe66967",
+    "probe_ids_sha256": "8652663762b7b6521dcae18737abe38948e6299691bb21d63b903cdca5f1f253",
+    "probes": [
+      "The quick brown fox jumps over the lazy dog. 12345",
+      "Ünïcodé — em—dashes… “quotes” and emoji 🚀🔥",
+      "def f(x):\n\treturn x * 2  # comment\n\n\n   trailing   spaces   ",
+      "<|content_model_end_sampling|> text between <|endoftext|> text between <|message_user|> text between <|message_model|> text between <|message_system|> text between <|message_tool|> text between <|content_text|> text between <|content_image|>",
+      "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|><|message_user|><|content_text|>backend probe?<|end_message|><|message_model|><|content_text|>backend probe.<|end_message|><|content_model_end_sampling|>"
+    ],
+    "ranks": null,
+    "ranks_scheme": null,
+    "ranks_sha256": null,
+    "tokenizer_class": "TokenizersBackend"
+  }
+}

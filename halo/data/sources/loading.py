@@ -1,11 +1,18 @@
 """Dataset loading from S3, the Hub or local disk into the train/test ``DatasetDict`` a trainer reads."""
 
+import contextlib
 import hashlib
+import mmap
 import os
 import pickle
+import uuid
 from collections.abc import Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from datasets import Dataset, DatasetDict, concatenate_datasets, load_dataset, load_from_disk
+from datasets.table import InMemoryTable
 
 from halo.data.pipeline.coordinated_map import datasets_cache_dir, run_load_rank_first
 from halo.data.pipeline.map_cache_key import stamp_cache_key
@@ -18,6 +25,7 @@ from halo.data.render_columns import (
     resolve_declared_render_columns,
 )
 from halo.data.sources.corpus import build_corpus, placeholder_test_split, resolve_dataset_ratios, subset_dataset_dict
+from halo.data.sources.parquet_windows import read_string_column_in_windows
 from halo.data.sources.paths import (
     DATA_FILE_BUILDERS,
     METADATA_FILE,
@@ -34,7 +42,11 @@ from halo.data.sources.paths import (
 from halo.data.sources.replica_identity import reject_divergent_replicas
 from halo.data.sources.s3_dataset_store import load_dataset_from_s3_uri, share_control_files
 from halo.data.sources.sharded_dataset import ShardedDatasetLoader
+from halo.hardware import available_cpu_count
 from halo.log import info_logger
+from halo.model_loading.early_text_encode import start_early_text_encodes, wants_early_text_encode
+from halo.model_loading.gigatoken_process import prefetch_text_bake
+from halo.model_loading.patched_gigatoken import get_running_native_builds
 from halo.runtime.collectives import combine_across_ranks
 from halo.runtime.consensus import (
     agree_probe_across_ranks,
@@ -56,6 +68,194 @@ _DEFAULT_DATA_SEED = 42
 
 # Separates the ``conversation`` fallback from a declared column, the only one worth failing on.
 _UNDECLARED = object()
+
+
+# A string column chunk this large decodes in page windows on several threads; smaller ones are not worth the split.
+_WINDOWED_COLUMN_BYTES = 32 << 20
+
+
+def _map_file(path: str) -> pa.Buffer:
+    """The whole file at ``path`` mapped read-only, as one buffer. Where mmap has ``MAP_POPULATE`` (Linux) the mapping
+    is populated as it is made: under gVisor that is one call, where the decode's threads otherwise fault the file in
+    a page at a time as they first read it (on Modal's 16 CPUs, a parallel read of the 287 MB benchmark file took
+    20.3 ms on a fresh mapping, 14.5 ms on a populated one). Elsewhere, or where that mapping fails, pyarrow maps it.
+    The file is closed here; the mapping (and the duplicate descriptor Python's mmap keeps) goes when the last buffer
+    over it is freed, never closed while one is exported."""
+    if hasattr(mmap, "MAP_POPULATE"):
+        try:
+            with open(path, "rb") as file:
+                mapped = mmap.mmap(file.fileno(), 0, flags=mmap.MAP_SHARED | mmap.MAP_POPULATE, prot=mmap.PROT_READ)
+        except (OSError, ValueError) as error:
+            logger.debug(f"{path}: populated mapping failed ({error}); mapped by pyarrow")
+        else:
+            return pa.py_buffer(mapped)
+    with pa.memory_map(path) as mapped_file:
+        return mapped_file.read_buffer()
+
+
+def _read_row_group(
+    path: str, parquet: pq.ParquetFile, index: int, reserve: int = 0, hold: list[pa.Buffer] | None = None
+) -> pa.Table:
+    """Row group ``index`` as ``read_row_group`` gives it, its large flat string columns decoded in page windows on
+    several threads (pyarrow decodes one column chunk on one thread), the rest the ordinary way; at least ``reserve``
+    CPUs are left to native builds. The file mapping the windows read is appended to ``hold``, where given, for the
+    caller to unmap later: unmapping a large file takes milliseconds the decode's consumer would wait."""
+    threads = max(1, min(available_cpu_count(), os.cpu_count() or 1) - max(reserve, get_running_native_builds()))
+    group = parquet.metadata.row_group(index)
+    leaves = {group.column(leaf).path_in_schema: leaf for leaf in range(group.num_columns)}
+    schema = parquet.schema_arrow
+    windowed = {}
+    # The other columns, decoded by pyarrow on a thread of their own while the windows decode the large string ones:
+    # they are few and small, and decoded after the windows they held back an encode waiting on the whole group.
+    rest = [
+        field.name
+        for field in schema
+        if field.type != pa.string()
+        or field.name not in leaves
+        or group.column(leaves[field.name]).total_compressed_size < _WINDOWED_COLUMN_BYTES
+    ]
+    others: Future[pa.Table] | None = None
+    if threads > 1 and rest and len(rest) < len(schema.names):
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-other-columns")
+        # A reader of its own: one ParquetFile is not read from two threads at once.
+        others = pool.submit(lambda: pq.ParquetFile(path).read_row_group(index, columns=rest, use_threads=True))
+        pool.shutdown(wait=False)
+    if threads > 1:
+        source = _map_file(path)
+        for field in schema:
+            leaf = leaves.get(field.name)
+            if leaf is None or field.type != pa.string():
+                continue
+            if group.column(leaf).total_compressed_size < _WINDOWED_COLUMN_BYTES:
+                continue
+            try:
+                windowed[field.name] = read_string_column_in_windows(source, parquet, index, leaf, threads)
+            except ValueError as error:
+                logger.debug(f"{path}: column {field.name} read whole ({error})")
+        if hold is not None and windowed:
+            hold.append(source)
+        del source  # unmapped here unless held, once no buffer read from it is left
+    if not windowed:
+        if others is not None:
+            others.result()  # its thread finishes before the whole group is read again
+        return parquet.read_row_group(index, use_threads=True)
+    rest = [name for name in schema.names if name not in windowed]
+    if others is not None and set(rest) == set(others.result().column_names):
+        table = others.result()
+    else:
+        if others is not None:
+            others.result()
+        table = parquet.read_row_group(index, columns=rest, use_threads=True) if rest else None
+    columns = [windowed[name] if name in windowed else table.column(name) for name in schema.names]
+    return pa.Table.from_arrays(columns, schema=schema)
+
+
+# Decodes of a local Parquet file's one row group started ahead of its load, by the file's real path, each with the
+# file's identity (path, size, modification time) when it started, and the file mapping it holds for an early encode:
+# see prefetch_local_parquet.
+_prefetched: dict[str, tuple[str, Future[tuple[pa.Table, list[pa.Buffer]] | None]]] = {}
+
+
+def _parquet_identity(path: str) -> str:
+    stat = os.stat(path)
+    return f"{os.path.realpath(path)}|{stat.st_size}|{stat.st_mtime_ns}|{pa.__version__}"
+
+
+def prefetch_local_parquet(path: str) -> None:
+    """Start decoding the one row group of the local Parquet file ``path`` on a thread, leaving a CPU to native
+    builds, for :func:`load_local_parquet` to take in place of decoding it then; nothing for any other path. A
+    caller starts it before work the decode does not depend on, such as loading the tokenizer."""
+    if not path.endswith(".parquet") or not os.path.isfile(path):
+        return
+    identity = _parquet_identity(path)
+
+    def decode() -> tuple[pa.Table, list[pa.Buffer]] | None:
+        parquet = pq.ParquetFile(path)
+        if parquet.num_row_groups != 1:
+            return None
+        hold: list[pa.Buffer] = []
+        group = _read_row_group(path, parquet, 0, reserve=1, hold=hold)
+        if not wants_early_text_encode(parquet.schema_arrow):
+            hold.clear()  # no encode will start on it: unmapped here
+        return group, hold
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parquet-prefetch")
+    _prefetched[os.path.realpath(path)] = (identity, pool.submit(decode))
+    pool.shutdown(wait=False)
+
+
+def _take_prefetched(path: str, identity: str) -> tuple[pa.Table, list[pa.Buffer]] | None:
+    """The prefetched decode of ``path`` and the file mapping it holds, waited for, if the file had ``identity`` when
+    it started; ``None`` if none was started, the file changed since or the decode failed. Either way the prefetch is
+    dropped."""
+    started, future = _prefetched.pop(os.path.realpath(path), (None, None))
+    if future is None or started != identity:
+        return None
+    try:
+        return future.result()
+    except Exception as error:  # the load decodes the file itself
+        logger.debug(f"prefetch of {path} failed ({error})")
+        return None
+
+
+def _load_for_early_encode(path: str, cache_file: str, identity: str) -> Dataset | None:
+    """The file's one row group in memory, each offered encode of one of its string columns started on it, keyed as
+    the dataset read from ``cache_file`` would be; ``None`` unless the file has one row group and such a column. A
+    decode prefetched for the file as it is now is taken in place of decoding it here."""
+    parquet = pq.ParquetFile(path)
+    if parquet.num_row_groups != 1 or not wants_early_text_encode(parquet.schema_arrow):
+        return None
+    group, hold = _take_prefetched(path, identity) or (None, [])
+    if group is None or group.schema != parquet.schema_arrow:
+        hold = []
+        group = _read_row_group(path, parquet, 0, hold=hold)
+    # The file stays mapped until the bake takes the encode: unmapping it now would delay the encode's start.
+    start_early_text_encodes(None, group, hold)
+    hold.clear()
+    dataset = Dataset(InMemoryTable(group), fingerprint=hashlib.sha256(cache_file.encode()).hexdigest()[:16])
+    # The key rank_stable_dataset_id gives a dataset read from cache_file, so caches derived from it are named alike.
+    stamp_cache_key(dataset, hashlib.md5(cache_file.encode()).hexdigest()[:16])
+    return dataset
+
+
+def load_local_parquet(path: str) -> DatasetDict:
+    """One local Parquet file as ``load_dataset("parquet", data_files=path)`` gives it: a ``train`` split with the same
+    features and rows, memory-mapped from an Arrow file in the datasets cache. pyarrow decodes each row group on its
+    own threads, where datasets' builder decodes one batch at a time on one thread and first sends the Hub a download
+    count, even for a local file. The cache file is keyed by the file's path, size and modification time; a writer
+    renames it into place whole, so concurrent ranks never read a partial one.
+
+    A file of one row group with a column a bake's encode was offered for (an audited snapshot's packed raw-text bake
+    in this process, see ``early_text_encode``) is instead kept in memory as decoded, the encode started on it: the
+    whole file is decoded in memory either way, and copying it into the cache file slowed the encode running beside
+    the write. The dataset is keyed as the cache file would key it."""
+    identity = _parquet_identity(path)
+    cache_dir = datasets_cache_dir()
+    cache_file = os.path.join(cache_dir, f"halo-parquet-{hashlib.sha256(identity.encode()).hexdigest()[:16]}.arrow")
+    if (in_memory := _load_for_early_encode(path, cache_file, identity)) is not None:
+        return DatasetDict({"train": in_memory})
+    _prefetched.pop(os.path.realpath(path), None)  # a prefetch this load does not take is dropped
+    if not os.path.exists(cache_file):
+        os.makedirs(cache_dir, exist_ok=True)
+        parquet = pq.ParquetFile(path)
+        partial = f"{cache_file}.{uuid.uuid4().hex}.partial"
+        try:
+            with pa.OSFile(partial, "wb") as sink, pa.ipc.new_stream(sink, parquet.schema_arrow) as writer:
+                # One row group in memory at a time, as the builder holds one batch, written as one record batch, so
+                # a column reads back as one contiguous array per row group and a whole-column consumer copies nothing.
+                for index in range(parquet.num_row_groups):
+                    group = _read_row_group(path, parquet, index)
+                    with contextlib.suppress(pa.ArrowInvalid):  # over 2 GiB of one string column: keep its chunks
+                        group = group.combine_chunks()
+                    if parquet.num_row_groups == 1:  # the whole file: a bake's encode may start on it now
+                        start_early_text_encodes(cache_file, group)
+                    writer.write_table(group, max_chunksize=max(1, group.num_rows))
+            os.replace(partial, cache_file)
+        finally:
+            if os.path.exists(partial):
+                os.remove(partial)
+    prefetch_text_bake(cache_file)  # a text bake's encoder process may start on it before the bake asks
+    return DatasetDict({"train": Dataset.from_file(cache_file)})
 
 
 def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
@@ -90,6 +290,8 @@ def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
         if is_global_main_process():
             logger.info(f"Loading dataset from local {'file' if builder else 'path'}: {key}")
         try:
+            if builder == "parquet":
+                return load_local_parquet(key)
             if builder is not None:
                 return load_dataset(builder, data_files=key, keep_in_memory=False)
             return load_from_disk(key, keep_in_memory=False)
