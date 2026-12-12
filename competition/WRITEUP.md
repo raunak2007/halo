@@ -6,13 +6,16 @@ Code: https://github.com/raunak2007/halo/tree/opt-meta
 
 ## Result
 
-On the Muse Glimmer 30B reference row, our change speeds up Halo's tokenize stage by **113.22x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+On the Muse Glimmer 30B reference row, our change speeds up Halo's tokenize stage by **133.65x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
-| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.15 M | 356.68 M | **113.219x** |
+| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 2.33 M | 311.12 M | **133.649x** |
+| before the decode/encode overlap: `8fa689f4` (measured as its App copy, `69e95a33`) vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.15 M | 356.68 M | 113.219x |
 | earlier: `2e211916` vs base `db5cca3f`, Dec 2 kit, clean checkout, every file present | 2.82 M | 364.69 M | 129.476x |
 | the batched special-token add, before the int32 rows (`13590c07`) | 3.28 M | 399.89 M | 121.964x |
+
+This commit adds the page decode handing the text column over in two pieces and the extension joined by sendfile, and encodes a text column of more than 2 GiB, which the version before it (`8fa689f4`, 113.219x, now under `earlier-69e95a33/`) refused. Against that version, launched in turns in one container for 20 rounds and again in a second container for 30, the tokenize clock was faster by +11.0 ms (+4.7%) median per round, 95% bootstrap interval +3.0 to +18.0 ms, with identical batch digests in every launch. Base throughput varies about 15% between Modal containers, so the two official runs are not compared with each other: this run's base ran at 2.33 M text-tokens/s against 3.15 M in the earlier one, which raises this run's ratio, and the in-turns comparison above is the fair measure of the change.
 
 The patched gigatoken extension was over 10 MB. The App's copy of a submission leaves out any file over 10 MB, and without it the bake falls back to the stock gigatoken. It now ships in parts of at most 9 MB, joined in memory at load (`halo/model_loading/file_parts.py`), with the same bytes. The result above was measured on Modal with every file over 10 MB left out, as the App copies the branch. The measured files are this commit's, without the kit's `interpreter.json` records. The earlier result (129.476x, `2e211916`), measured in another container with every file present, is under `earlier-2e211916/`. This branch squashes its history into one commit to keep its changed files under 100 MB. The commits named here are on `ratuls-changes/opt-meta-history`.
 
