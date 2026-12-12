@@ -40,12 +40,28 @@ _PROCESS_MALLOC_ENV = {"MALLOC_TOP_PAD_": str(256 << 20), "MALLOC_TRIM_THRESHOLD
 # How far the process lowers its scheduling priority below the parent's.
 _PROCESS_NICENESS = 10
 
+# The most bytes of text one Arrow string array reaches with its int32 offsets.
+STRING_ARRAY_TEXT_LIMIT = np.iinfo(np.int32).max
+
 # Processes started for a tokenizer source and not yet taken by a bake, by source.
 started_processes: dict[str, GigatokenProcess] = {}
 
 
+def _text_bytes(column: pa.ChunkedArray) -> int:
+    """The bytes of text ``column``'s string chunks address, read from their int32 offsets."""
+    total = 0
+    for chunk in column.chunks:
+        if len(chunk):
+            offsets = np.frombuffer(chunk.buffers()[1], dtype=np.int32)
+            total += int(offsets[chunk.offset + len(chunk)]) - int(offsets[chunk.offset])
+    return total
+
+
 def kept_strings(column: pa.ChunkedArray) -> pa.Array:
-    """``column``'s non-null, non-empty strings as one array, in order: the documents a packed text bake encodes."""
+    """``column``'s non-null, non-empty strings as one array, in order: the documents a packed text bake encodes. A
+    multi-chunk string column holding more text than one string array addresses comes back as a large string array."""
+    if column.num_chunks > 1 and pa.types.is_string(column.type) and _text_bytes(column) > STRING_ARRAY_TEXT_LIMIT:
+        column = column.cast(pa.large_string())
     strings = column.combine_chunks() if column.num_chunks != 1 else column.chunk(0)
     if strings.null_count == 0:
         # Read from the offsets alone, without pyarrow's compute kernels, which a fresh interpreter loads on first use.
