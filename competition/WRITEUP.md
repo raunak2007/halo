@@ -6,14 +6,17 @@ Code: https://github.com/raunak2007/halo/tree/opt-gpt-oss
 
 ## Result
 
-On the gpt-oss-20b reference row, our change speeds up Halo's tokenize stage by **114.89x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+On the gpt-oss-20b reference row, our change speeds up Halo's tokenize stage by **120.54x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
-| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.25 M | 373.60 M | **114.885x** |
+| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.29 M | 396.78 M | **120.541x** |
+| before the decode/encode overlap: `91f2c914` (measured as its App copy, `dfcccbda`) vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.25 M | 373.60 M | 114.885x |
 | earlier: `51314dd2` vs base `db5cca3f`, Dec 2 kit, clean checkout, every file present | 3.21 M | 423.64 M | 131.951x |
 | the same commit, a second run | 3.16 M | 416.20 M | 131.831x |
 | the version before the int32 rows (`9545b8c2`) | 3.28 M | 493.68 M | 150.690x |
+
+This commit adds the extension joined by sendfile, with the column handed over whole (`HALO_DECODE_PIECES=1`, two pieces measured +2.0 ms, interval -0.5 to +6.0), and encodes a text column of more than 2 GiB, which the version before it (`91f2c914`, 114.885x, now under `earlier-dfcccbda/`) refused. Against that version, launched in turns in one container for 20 rounds and again in a second container for 30, the tokenize clock was faster by +5.5 ms (+2.6%) median per round, 95% bootstrap interval +1.0 to +11.0 ms, pooled over both containers (the second alone: -9.0 to +12.0), with identical batch digests in every launch. Base throughput varies about 15% between Modal containers, so the two official runs are not compared with each other.
 
 The patched gigatoken extension was over 10 MB. The App's copy of a submission leaves out any file over 10 MB, and without it the bake falls back to the stock gigatoken. It now ships in parts of at most 9 MB, joined in memory at load (`halo/model_loading/file_parts.py`), with the same bytes. The result above was measured on Modal with every file over 10 MB left out, as the App copies the branch. The measured files are this commit's, without the kit's `interpreter.json` records. The earlier result (131.951x, `51314dd2`), measured in another container with every file present, is under `earlier-51314dd2/`. This branch squashes its history into one commit to keep its changed files under 100 MB. The commits named here are on `ratuls-changes/opt-gpt-oss-history`.
 

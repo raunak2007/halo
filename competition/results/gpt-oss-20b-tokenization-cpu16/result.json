@@ -27,9 +27,9 @@
  ],
  "warm_up": "run",
  "base_commit": "db5cca3f2f529557a50dc9c76d116469dfbbdb32",
- "head_commit": "dfcccbdacfcb341b68c3fa74d355b50192f24606",
+ "head_commit": "323a473c60099edfa655820a0da318d86cd27f9b",
  "head": {
-  "commit": "dfcccbdacfcb341b68c3fa74d355b50192f24606",
+  "commit": "323a473c60099edfa655820a0da318d86cd27f9b",
   "modified": true,
   "changes_sha256": "bcdea3283addf49d707ff211795a68365d9892e52035ac7657c047d4478b002c"
  },
@@ -368,79 +368,79 @@
    "fit_problems": [],
    "base_fits": true,
    "head_fits": true,
-   "base_rate": 3251966.22787703,
+   "base_rate": 3291660.8332439796,
    "base_repeats": [
-    3167778.339376781,
-    3251966.22787703,
-    3313183.7605754826
+    3311165.026252555,
+    3291660.8332439796,
+    3232462.0956768068
    ],
-   "base_launch_seconds": 58.9,
-   "base_cpu_share": 0.6697380321726211,
+   "base_launch_seconds": 55.2,
+   "base_cpu_share": 0.6748474875581956,
    "base_cgroup_cpu_share": null,
    "base_launches": [
     {
-     "tokens_per_second": 3167778.339376781,
-     "tokenize_s": 31.781,
-     "cpu_seconds": 332.14,
-     "launch_seconds": 59.6,
+     "tokens_per_second": 3311165.026252555,
+     "tokenize_s": 30.404,
+     "cpu_seconds": 331.25,
+     "launch_seconds": 54.9,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/gpt-oss-fixed-1797038223/sample/base-1"
+     "dir": "/vol/results/land-gpt-oss-1797104984/sample/base-1"
     },
     {
-     "tokens_per_second": 3251966.22787703,
-     "tokenize_s": 30.958,
-     "cpu_seconds": 331.74,
-     "launch_seconds": 58.9,
+     "tokens_per_second": 3291660.8332439796,
+     "tokenize_s": 30.585,
+     "cpu_seconds": 329.08,
+     "launch_seconds": 55.2,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/gpt-oss-fixed-1797038223/sample/base-2"
+     "dir": "/vol/results/land-gpt-oss-1797104984/sample/base-2"
     },
     {
-     "tokens_per_second": 3313183.7605754826,
-     "tokenize_s": 30.386,
-     "cpu_seconds": 327.26,
-     "launch_seconds": 56.8,
+     "tokens_per_second": 3232462.0956768068,
+     "tokenize_s": 31.145,
+     "cpu_seconds": 336.29,
+     "launch_seconds": 56.3,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/gpt-oss-fixed-1797038223/sample/base-3"
+     "dir": "/vol/results/land-gpt-oss-1797104984/sample/base-3"
     }
    ],
-   "head_rate": 373603249.67435366,
+   "head_rate": 396780312.41685903,
    "head_repeats": [
-    330004333.1498564,
-    385165447.5826026,
-    373603249.67435366
+    396780312.41685903,
+    400082197.2962004,
+    394536922.8040286
    ],
-   "head_launch_seconds": 37.5,
-   "head_cpu_share": 0.7602459016393442,
+   "head_launch_seconds": 31.3,
+   "head_cpu_share": 0.7514880952380952,
    "head_cgroup_cpu_share": null,
    "head_launches": [
     {
-     "tokens_per_second": 330004333.1498564,
-     "tokenize_s": 0.305,
-     "cpu_seconds": 3.71,
-     "launch_seconds": 39.5,
+     "tokens_per_second": 396780312.41685903,
+     "tokenize_s": 0.254,
+     "cpu_seconds": 3.05,
+     "launch_seconds": 31.3,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/gpt-oss-fixed-1797038223/sample/head-1"
+     "dir": "/vol/results/land-gpt-oss-1797104984/sample/head-1"
     },
     {
-     "tokens_per_second": 385165447.5826026,
-     "tokenize_s": 0.261,
-     "cpu_seconds": 3.2,
-     "launch_seconds": 37.5,
+     "tokens_per_second": 400082197.2962004,
+     "tokenize_s": 0.252,
+     "cpu_seconds": 3.03,
+     "launch_seconds": 31.1,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/gpt-oss-fixed-1797038223/sample/head-2"
+     "dir": "/vol/results/land-gpt-oss-1797104984/sample/head-2"
     },
     {
-     "tokens_per_second": 373603249.67435366,
-     "tokenize_s": 0.269,
-     "cpu_seconds": 3.19,
-     "launch_seconds": 37.4,
+     "tokens_per_second": 394536922.8040286,
+     "tokenize_s": 0.255,
+     "cpu_seconds": 3.11,
+     "launch_seconds": 33.4,
      "cgroup_cpu_seconds": null,
-     "dir": "/vol/results/gpt-oss-fixed-1797038223/sample/head-3"
+     "dir": "/vol/results/land-gpt-oss-1797104984/sample/head-3"
     }
    ],
-   "noise_margin": 0.11367220291779569,
+   "noise_margin": 0.028494060610704357,
    "within_noise": false,
-   "speedup": 114.88534120425099,
+   "speedup": 120.54106802547645,
    "checks": {
     "inputs": {
      "pass": true,
@@ -479,25 +479,25 @@
     "cold_launches": {
      "limit": 4.0,
      "base": {
-      "warm_up_s": 30.768,
-      "measured_median_s": 30.958,
-      "ratio": 0.994,
-      "warm_up_launch_s": 62.0
+      "warm_up_s": 32.806,
+      "measured_median_s": 30.585,
+      "ratio": 1.073,
+      "warm_up_launch_s": 57.6
      },
      "head": {
-      "warm_up_s": 0.271,
-      "measured_median_s": 0.269,
-      "ratio": 1.007,
-      "warm_up_launch_s": 38.7
+      "warm_up_s": 0.277,
+      "measured_median_s": 0.254,
+      "ratio": 1.091,
+      "warm_up_launch_s": 32.8
      },
      "problems": [],
      "pass": true
     },
     "whole_launch": {
-     "clock_saved_s": 30.69,
-     "launch_saved_s": 21.4,
-     "needed_s": 13.02,
-     "margin_s": 8.38,
+     "clock_saved_s": 30.33,
+     "launch_saved_s": 23.9,
+     "needed_s": 12.75,
+     "margin_s": 11.15,
      "problems": [],
      "pass": true
     }
@@ -505,14 +505,14 @@
   }
  ],
  "verdict": {
-  "gain": 114.88534120425103,
+  "gain": 120.54106802547646,
   "points_measured": 1,
   "points_outside_noise": 1,
   "points_fit_on_head_only": [],
   "failed": [],
   "pass": true
  },
- "wall_seconds": 365.7,
- "launch_seconds": 387.0,
+ "wall_seconds": 512.1,
+ "launch_seconds": 352.6,
  "launches": 8
 }
