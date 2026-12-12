@@ -70,6 +70,17 @@ def test_kept_strings_drops_exactly_the_null_and_empty_documents(texts, kind):
     assert gp.kept_strings(column).to_pylist() == [text for text in texts if text]
 
 
+@pytest.mark.parametrize("limit", [5, 6])
+def test_kept_strings_widens_a_column_past_the_string_array_limit(monkeypatch, limit):
+    # Three chunks, the middle one sliced, holding 6 bytes of text: one int32-offset array cannot take more than the
+    # limit, so a column past it must come back as large_string with the same documents.
+    column = pa.chunked_array([pa.array(["ab", ""]), pa.array(["x", "cd", None])[1:], pa.array(["ef"])])
+    monkeypatch.setattr(gp, "STRING_ARRAY_TEXT_LIMIT", limit)
+    kept = gp.kept_strings(column)
+    assert kept.to_pylist() == ["ab", "cd", "ef"]
+    assert kept.type == (pa.large_string() if limit < 6 else pa.string())
+
+
 @pytest.mark.parametrize("preset", [None, "4096"])
 def test_the_process_heap_is_padded_unless_the_environment_says_otherwise(monkeypatch, preset):
     if preset is None:
