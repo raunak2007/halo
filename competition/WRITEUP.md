@@ -6,13 +6,16 @@ Code: https://github.com/raunak2007/halo/tree/opt-mistral
 
 ## Result
 
-On the Mistral Small 4 reference row, our change speeds up Halo's tokenize stage by **101.30x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+On the Mistral Small 4 reference row, our change speeds up Halo's tokenize stage by **106.56x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
-| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 4.18 M | 423.53 M | **101.297x** |
+| submitted: this commit vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 3.71 M | 394.97 M | **106.559x** |
+| before the decode/encode overlap: `6c08065e` (measured as its App copy, `5632f023`) vs base `db5cca3f`, Dec 2 kit, files over 10 MB left out as the App copies it | 4.18 M | 423.53 M | 101.297x |
 | earlier: `b24b1238` vs base `db5cca3f`, Dec 2 kit, clean checkout, every file present | 3.99 M | 456.69 M | 114.511x |
 | the version before the int32 rows (`9d864d8a`) | 3.81 M | 434.03 M | 113.797x |
+
+This commit adds the page decode handing the text column over in two pieces and the extension joined by sendfile, and encodes a text column of more than 2 GiB, which the version before it (`6c08065e`, 101.297x, now under `earlier-5632f023/`) refused. Against that version, launched in turns in one container for 20 rounds and again in a second container for 30, the tokenize clock was faster by +4.0 ms (+1.4%) median per round, 95% bootstrap interval -0.5 to +13.0 ms: likely, not proven, with identical batch digests in every launch. Base throughput varies about 15% between Modal containers, so the two official runs are not compared with each other.
 
 The patched gigatoken extension was over 10 MB. The App's copy of a submission leaves out any file over 10 MB, and without it the bake falls back to the stock gigatoken. It now ships in parts of at most 9 MB, joined in memory at load (`halo/model_loading/file_parts.py`), with the same bytes. The result above was measured on Modal with every file over 10 MB left out, as the App copies the branch. The measured files are this commit's, without the kit's `interpreter.json` records. The earlier result (114.511x, `b24b1238`), measured in another container with every file present, is under `earlier-b24b1238/`. This branch squashes its history into one commit to keep its changed files under 100 MB. The commits named here are on `ratuls-changes/opt-mistral-history`.
 
