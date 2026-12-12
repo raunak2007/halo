@@ -7,6 +7,7 @@ footer of its own and has pyarrow's reader decode the windows in parallel; anyth
 from __future__ import annotations
 
 import struct
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -14,6 +15,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from halo.env import env_int
 from halo.model_loading.patched_gigatoken import native_extension
 
 # Thrift compact protocol field types.
@@ -307,11 +309,14 @@ def _native_decode(
     pages: list[_Page],
     optional: bool,
     threads: int,
-) -> pa.Array | None:
+    on_piece: Callable[[pa.Array], None] | None = None,
+) -> list[pa.Array] | None:
     """The chunk decoded in one pass by Halo's gigatoken extension (``_decode_string_pages``: pages decompressed and
     their values copied into one buffer on its threads), where it loads and the chunk's pages are v1 pages of PLAIN
     values or of indices into a PLAIN dictionary, snappy-compressed or not; ``None`` otherwise, or where it declines
-    (a null, invalid UTF-8, offsets past int32). It decodes on ``threads`` threads, as the windows would."""
+    (a null, invalid UTF-8, offsets past int32). It decodes on ``threads`` threads, as the windows would. Given
+    ``on_piece``, the chunk decodes in :func:`decode_pieces` runs of whole pages, in order, each run's array passed to
+    ``on_piece`` as soon as it is decoded, so a consumer works on it while the next decodes."""
     codec = {"UNCOMPRESSED": 0, "SNAPPY": 1}.get(column.compression)
     decode = getattr(native_extension(), "_decode_string_pages", None)
     if codec is None or decode is None:
@@ -333,11 +338,40 @@ def _native_decode(
         else:
             return None
         specs.append((kind, page.payload, page.end - page.payload, page.uncompressed, page.rows))
-    built = decode(np.frombuffer(source, np.uint8), np.array(specs, np.int64).ravel(), codec, optional, threads)
-    if built is None:
-        return None
-    offsets, values = built
-    return pa.StringArray.from_buffers(len(offsets) - 1, pa.py_buffer(offsets), pa.py_buffer(values))
+    data = np.frombuffer(source, np.uint8)
+    runs = [specs] if on_piece is None else _page_runs(specs, decode_pieces())
+    arrays = []
+    for run in runs:
+        built = decode(data, np.array(run, np.int64).ravel(), codec, optional, threads)
+        if built is None:
+            return None
+        offsets, values = built
+        arrays.append(pa.StringArray.from_buffers(len(offsets) - 1, pa.py_buffer(offsets), pa.py_buffer(values)))
+        if on_piece is not None:
+            on_piece(arrays[-1])
+    return arrays
+
+
+def decode_pieces() -> int:
+    """How many runs of pages a column chunk decodes in for a consumer that takes it piece by piece
+    (``HALO_DECODE_PIECES``, default 4): more pieces start the consumer sooner and pay more per-call overhead."""
+    return max(1, env_int("HALO_DECODE_PIECES", 4))
+
+
+def _page_runs(specs: list[tuple[int, int, int, int, int]], count: int) -> list[list[tuple[int, int, int, int, int]]]:
+    """``specs``' data pages cut into at most ``count`` contiguous runs of about equal compressed bytes, each run led
+    by the dictionary page (``specs[0]`` where its kind is 0) only if one of its pages reads the dictionary."""
+    dictionary = [specs[0]] if specs and specs[0][0] == 0 else []
+    pages = specs[len(dictionary) :]
+    total = sum(spec[2] for spec in pages)
+    runs: list[list[tuple[int, int, int, int, int]]] = [[]]
+    done = 0
+    for spec in pages:
+        if runs[-1] and done * count >= total * len(runs):
+            runs.append([])
+        runs[-1].append(spec)
+        done += spec[2]
+    return [dictionary + run if any(spec[0] == 2 for spec in run) else run for run in runs]
 
 
 def _concatenate(arrays: list[pa.Array], pool: ThreadPoolExecutor) -> pa.Array | None:
@@ -376,10 +410,12 @@ def read_string_column_in_windows(
     column_index: int,
     threads: int,
     window_rows: int = 4096,
+    on_piece: Callable[[pa.Array], None] | None = None,
 ) -> pa.ChunkedArray:
     """Column ``column_index`` of ``row_group``, a flat string column, decoded in windows of ``window_rows`` rows or
     more on ``threads`` threads and concatenated in order: the column pyarrow's own reader would return, as one chunk
-    where it holds no null."""
+    where it holds no null. Where the extension decodes the chunk, each of its pieces goes to ``on_piece`` as it is
+    decoded (see :func:`_native_decode`) and is one chunk of the result."""
     view = memoryview(source).cast("B")  # pyarrow buffers export signed bytes; the parser needs 0-255
     meta = parquet.metadata
     column = meta.row_group(row_group).column(column_index)
@@ -397,10 +433,9 @@ def read_string_column_in_windows(
     ):
         raise ValueError("not a flat string column")
     dictionary, pages = _pages(view, column)
-    if (
-        array := _native_decode(source, column, dictionary, pages, leaf.max_definition_level == 1, threads)
-    ) is not None:
-        return pa.chunked_array([array])
+    optional = leaf.max_definition_level == 1
+    if (arrays := _native_decode(source, column, dictionary, pages, optional, threads, on_piece)) is not None:
+        return pa.chunked_array(arrays, type=field.type)
     # A whole number of rounds of the threads, each window ending at the first page boundary past its share of rows:
     # windows of one round finish together, and fewer windows each pay less of their footer and reader.
     count = threads * max(1, column.num_values // (window_rows * threads))
