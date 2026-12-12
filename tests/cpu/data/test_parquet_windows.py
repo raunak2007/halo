@@ -128,6 +128,28 @@ def test_the_extension_declines_pages_that_are_not_what_their_headers_say():
     assert native_decode(np.zeros(4, np.uint8), np.array([1, 0, 4, 4, 1], np.int64), 7, False) is None  # codec
 
 
+@needs_native_decode
+@pytest.mark.parametrize(("pieces", "dictionary", "expected"), [(3, False, 3), (1, False, 1), (3, True, 3)])
+def test_the_extension_hands_over_each_piece_as_it_decodes(tmp_path, monkeypatch, pieces, dictionary, expected):
+    monkeypatch.setenv("HALO_DECODE_PIECES", str(pieces))
+    path = tmp_path / "t.parquet"
+    pq.write_table(
+        pa.table({"text": pa.array(_texts(20000, False), pa.string())}),
+        path,
+        use_dictionary=dictionary,
+        dictionary_pagesize_limit=4096,  # dictionary pages first, then PLAIN pages: some runs read the dictionary
+        data_page_size=4096,
+    )
+    parquet = pq.ParquetFile(path)
+    source = pa.memory_map(str(path)).read_buffer()
+    fed = []
+    got = read_string_column_in_windows(source, parquet, 0, 0, threads=4, on_piece=fed.append)
+    assert got.equals(parquet.read_row_group(0).column("text"))
+    assert len(fed) == got.num_chunks == expected
+    for piece, chunk in zip(fed, got.chunks, strict=True):  # the arrays handed over are the result's, in order
+        assert [b.address for b in piece.buffers() if b] == [b.address for b in chunk.buffers() if b]
+
+
 def test_a_non_string_or_nested_column_is_declined(tmp_path):
     path = tmp_path / "t.parquet"
     pq.write_table(pa.table({"n": [1, 2], "l": [["a"], ["b", "c"]]}), path)
