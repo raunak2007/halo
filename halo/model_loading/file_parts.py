@@ -1,5 +1,5 @@
 """Files Halo ships split into parts (``<name>.part0``, ``<name>.part1``, ...) of at most ``PART_BYTES`` each, so that
-no committed file passes a 10 MB per-file limit, and their bytes joined back and read through an in-memory file."""
+no committed file passes a 10 MB per-file limit, and joined back into an in-memory file."""
 
 from __future__ import annotations
 
@@ -15,14 +15,14 @@ def _part_path(path: Path, index: int) -> Path:
     return path.with_name(f"{path.name}.part{index}")
 
 
-def find_file_bytes(path: Path) -> bytes | None:
-    """``path``'s bytes, read whole where it is there, else joined from its parts; None if neither is there."""
+def find_file_parts(path: Path) -> list[Path]:
+    """``[path]`` where it is there, else its parts in order; empty if neither is there."""
     if path.is_file():
-        return path.read_bytes()
-    parts = []
+        return [path]
+    parts: list[Path] = []
     while (part := _part_path(path, len(parts))).is_file():
-        parts.append(part.read_bytes())
-    return b"".join(parts) if parts else None
+        parts.append(part)
+    return parts
 
 
 def save_split_file(path: Path, data: bytes) -> None:
@@ -42,13 +42,19 @@ def save_split_file(path: Path, data: bytes) -> None:
 
 
 @contextmanager
-def memory_file(data: bytes, name: str) -> Iterator[str]:
-    """A path that reads as ``data`` while the block runs: an anonymous in-memory file (Linux ``memfd_create``), for a
-    reader that takes a path, such as ``dlopen``. A shared library loaded from it stays mapped after the block."""
+def memory_file(sources: list[Path], name: str) -> Iterator[str]:
+    """A path that reads as the files ``sources`` joined in order while the block runs: an anonymous in-memory file
+    (Linux ``memfd_create``) the kernel fills from them (``sendfile``), for a reader that takes a path, such as
+    ``dlopen``. A shared library loaded from it stays mapped after the block."""
     fd = os.memfd_create(name, os.MFD_CLOEXEC)
     try:
-        with os.fdopen(os.dup(fd), "wb") as out:
-            out.write(data)
+        for source in sources:
+            with open(source, "rb") as file:
+                size, sent = os.fstat(file.fileno()).st_size, 0
+                while sent < size:
+                    if not (count := os.sendfile(fd, file.fileno(), sent, size - sent)):
+                        raise OSError(f"{source} ended after {sent} of its {size} bytes")
+                    sent += count
         yield f"/proc/self/fd/{fd}"
     finally:
         os.close(fd)
