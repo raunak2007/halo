@@ -106,4 +106,4 @@ command in `competition/submission.yaml` scores any model that a vLLM server ser
   - vLLM sampling of the 59,752 RFT answers, and every eval: `halo:vllm-0.32.0`, one H100 each.
   - Eval clients and data prep, on CPU containers from `halo:hopper`.
   - Three SFT runs on one H100 each, about 107 s per run.
-  - Total: <GPU-hours> GPU-hours, <$> of credits.
+  - Total: about 2 H100-hours, about $8 of Modal credits.
