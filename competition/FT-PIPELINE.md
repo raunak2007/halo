@@ -65,7 +65,28 @@ for s in 0 1 2; do
   modal run ft/modal_eval.py::main "${K[@]}" "${E[@]}" --serve-extra "$X $A" --adapter /ft/runs/inkling-spider-s$s/engine-adapter \
       --tag inkling-tuned-s$s --post "$P /ft/runs/inkling-tuned-s$s/seed0.trajectories.jsonl --base /ft/runs/inkling-base/execution.jsonl"
 done
+# Execution feedback: sample the seed-0 adapter on train, keep the queries that return the gold rows, retrain.
+modal run ft/modal_eval.py::main "${K[@]}" --gpu H100 --dataset $D/train_prompts.jsonl --system-prompt "$S" --max-tokens 1024 \
+    --max-model-len 8192 --serve-extra "$X $A" --adapter /ft/runs/inkling-spider-s0/engine-adapter \
+    --num-samples 8 --temperature 1.0 --save-trajectories --tag inkling-sample-exec
+python -m ft.spider_sql.exec_rft --trajectories /ft/runs/inkling-sample-exec/seed0.trajectories.jsonl \
+    --prompts $D/train_prompts.jsonl --sft $D/sft_effort_none.jsonl --db-dir $D/spider/database \
+    --eval $D/eval/spider_dev.jsonl --per-question 2 --hard-copies 1 \
+    --out $D/sft_exec_inkling.jsonl --report $D/sft_exec_inkling_dedupe_report.json   # on a CPU container
+for s in 0 1 2; do
+  modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-inkling2-mini-spider-exec-lora.yaml --tag inkling-exec2-s$s \
+      --gpu H200 --memory 120 --overrides "--seed=$s" --post "$(X2 inkling-exec2-s$s)"
+  modal run ft/modal_eval.py::main "${K[@]}" "${E[@]}" --serve-extra "$X $A" --adapter /ft/runs/inkling-exec2-s$s/engine-adapter \
+      --tag pe4-inkling-exec2-s$s --post "$P /ft/runs/pe4-inkling-exec2-s$s/seed0.trajectories.jsonl --base /ft/runs/pe4-inkling-base/execution.jsonl"
+done
 ```
+
+- The submitted numbers come from one eval session: the base (`pe4-inkling-base`), the three execution-feedback
+  adapters (`pe4-inkling-exec2-s*`) and the three gold-only adapters (`pe4-inkling-gold-s*`), all on the same image.
+  Greedy vLLM output moves a little between sessions, so the recipes are compared only within one.
+- `exec_rft.py` drops a kept query whose question plus SQL overlaps a dev item under prep's rule
+  (`DEDUPE_FIELDS`) and writes the dropped rows to its `--report` file: 32 of 6,427, all JOIN boilerplate under
+  different dev questions.
 
 - Thinking effort: the release defaults to 0.9. The SFT rows carry `reasoning_effort: none`
   (`ft.spider_sql.effort_rows`), and the server's default chat-template kwargs give every eval request the same, base

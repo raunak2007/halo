@@ -1,22 +1,25 @@
-# Inkling-2-Mini writes correct SQL for 80.01% of questions on unseen Spider databases, up from 71.47%
+# Inkling-2-Mini writes correct SQL for 82.01% of questions on unseen Spider databases, up from 71.66%
 
 Team lead: @raunak2007
 Track: ft-inkling (thinkingmachines/Inkling-2-Mini)
 Code: https://github.com/raunak2007/halo/tree/ft-inkling
-Model (LoRA adapter): https://huggingface.co/raunak2007/inkling2-mini-spider-sql
-Training data: https://huggingface.co/datasets/raunak2007/inkling2-mini-spider-sql-data
+Model (LoRA adapter): https://huggingface.co/raunak2007/inkling2-mini-spider-sql/tree/exec-feedback
+Training data: https://huggingface.co/datasets/raunak2007/inkling2-mini-spider-sql-data/tree/exec-feedback
 
 ## What we did and why
 
 Inkling-2-Mini is Thinking Machines' looped mixture-of-experts model: 26B parameters, 3.5B active, with its middle 12
 layers run three times per token. We asked it to write one SQLite query for each Spider dev question, at the lowest
-reasoning effort. Out of the box, 71.47% of its queries return the right rows, and it gives no query for 25 questions.
+reasoning effort. Out of the box, 71.66% of its queries return the right rows, and it gives no query for 22 questions.
 
-We trained a LoRA adapter for it with Halo on Spider train, and measured it only on databases that never appear in
-training. It now gets 80.01% right and writes a query every time. Most of the gain is better SQL. On the questions the
-base did answer with SQL, seed 0 goes from 73.24% to 80.38%.
+We trained a LoRA adapter for it with Halo on Spider train in two stages, and measured it only on databases that never
+appear in training. The first stage learns from the gold queries. The second lets the model learn from its own
+queries that actually run and return the right rows. It now gets 82.01% right and writes a query every time. Most of
+the gain is better SQL. On the questions the base did answer with SQL, seed 0 goes from 73.22% to 81.62%. The second
+stage adds 1.97 points over the first stage alone, with a 95% interval of +0.93 to +3.03.
 
-In total the project used about 5 GPU-hours, about $25 of credits.
+The first stage used about 5 GPU-hours (about $25 of credits); the second added about 5.6 GPU-hours for its three
+training runs and the sampling.
 
 ## Method
 
@@ -38,11 +41,24 @@ In total the project used about 5 GPU-hours, about $25 of credits.
    - One H200 holds the release dequantized to bf16. Rows are packed to 8,192 tokens, two packed rows a step, for 2
      epochs (528 steps) at lr 1e-4 cosine.
    - We fixed these settings before any eval and never tuned them.
-5. **Serve.** vLLM refuses bf16 expert weights for Inkling 2, so a merged model cannot serve. The adapter is served on
+5. **Execution feedback** (`ft/spider_sql/exec_rft.py`). The stage-4 adapter (seed 0) answers every train question 8
+   times at temperature 1.0. Each answer runs on its database:
+   - 3,456 questions were solved sometimes, 2,923 always, and 550 never.
+   - For each question we keep up to 2 distinct queries that return the gold rows and are written unlike the gold
+     query (6,427 rows).
+   - For each never-solved question we add one more copy of its gold row (550 rows).
+   - The kept queries pass the same overlap check as the gold rows, on question plus SQL. It drops 32, all SQL
+     boilerplate (long JOIN chains) under dev questions that differ.
+   - That gives 13,874 rows with the 6,929 gold rows.
+
+   A fresh LoRA trains from the release on them with every stage-4 setting unchanged
+   (`sft-inkling2-mini-spider-exec-lora.yaml`), 1,078 steps, about 105 minutes on one H200. The settings were again
+   fixed before any eval.
+6. **Serve.** vLLM refuses bf16 expert weights for Inkling 2, so a merged model cannot serve. The adapter is served on
    the release instead, over its NVFP4/MXFP8 experts. Halo saves the adapter under its own module names, and
    `ft/engine_adapter.py` converts it to the release's hub names with the LoRA scaling folded in, using the functions
    behind Halo's `export-engine-adapter`. It also checks every module name against the release's checkpoint.
-6. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 1,024 new tokens) collects each model's
+7. **Evaluate.** Halo's `eval_env.py` (`exam_qa`, one turn, greedy, at most 1,024 new tokens) collects each model's
    reply to the 1,034 dev questions from a vLLM v0.35.0 server on one H100.
    - As its model card says, effort 0 does not stop Inkling-2-Mini from thinking. The model writes a short thinking block
      before its reply. vLLM's `inkling` reasoning parser moves that block into `reasoning_content`, and only the reply
@@ -55,9 +71,12 @@ In total the project used about 5 GPU-hours, about $25 of credits.
 
 ## Results
 
+Every run below was served in one session: the base, the three final adapters and the three stage-4 adapters.
+
 | Eval set | Questions | Base | Tuned (seeds 0 / 1 / 2) | Mean | Δ |
 |---|---|---|---|---|---|
-| Spider dev, unseen databases | 1,034 | 71.47 | 79.98 / 79.30 / 80.75 | **80.01** | **+8.54** |
+| Spider dev, unseen databases | 1,034 | 71.66 | 81.43 / 82.88 / 81.72 | **82.01** | **+10.35** |
+| the same, stage 4 alone (gold queries only) | 1,034 | 71.66 | 79.79 / 79.88 / 80.46 | 80.04 | +8.38 |
 
 - Greedy decoding gives the same answers on every eval seed, so we repeat the training instead: three runs that
   differ only in the seed.
@@ -65,21 +84,32 @@ In total the project used about 5 GPU-hours, about $25 of credits.
 
   | Seed | Δ, 95% bootstrap CI, questions fixed / broken |
   |---|---|
-  | 0 | +8.51, [+5.80, +11.22], 148 / 60 |
-  | 1 | +7.83, [+5.03, +10.64], 156 / 75 |
-  | 2 | +9.28, [+6.67, +11.99], 157 / 61 |
+  | 0 | +9.77, [+6.96, +12.48], 162 / 61 |
+  | 1 | +11.22, [+8.51, +13.93], 167 / 51 |
+  | 2 | +10.06, [+7.35, +12.77], 162 / 58 |
 
-- The base gave no query for 25 questions, and every tuned model gives one for all 1,034. Splitting the questions by
+- The base gave no query for 22 questions, and every tuned model gives one for all 1,034. Splitting the questions by
   whether the base wrote SQL separates the gain from format and the gain from better SQL:
 
-  | Seed | The 1,009 the base answered with SQL (base 73.24%) | The 25 it did not |
+  | Seed | The 1,012 the base answered with SQL (base 73.22%) | The 22 it did not |
   |---|---|---|
-  | 0 | 80.38%, +7.14, CI [+4.46, +9.81] | 16 right, 1.55 pt |
-  | 1 | 79.78%, +6.54, CI [+3.77, +9.51] | 15 right, 1.45 pt |
-  | 2 | 81.27%, +8.03, CI [+5.45, +10.80] | 15 right, 1.45 pt |
+  | 0 | 81.62%, +8.40, CI [+5.73, +11.17] | 16 right, 1.55 pt |
+  | 1 | 83.30%, +10.08, CI [+7.41, +12.85] | 14 right, 1.35 pt |
+  | 2 | 82.11%, +8.89, CI [+6.23, +11.66] | 14 right, 1.35 pt |
 
-  About 1.5 of the points come from questions the base left without SQL. The rest is better SQL where both models
+  About 1.4 of the points come from questions the base left without SQL. The rest is better SQL where both models
   wrote a query.
+- **What execution feedback adds.** We paired each question's mean correctness over the three final seeds with its
+  mean over the three stage-4 seeds:
+  - +1.97 points, 95% bootstrap CI [+0.93, +3.03];
+  - better on 97 questions, worse on 53;
+  - per seed +1.64 [+0.00, +3.29], +3.00 [+1.35, +4.74] and +1.26 [−0.48, +3.09].
+
+  An earlier session, before the 32 overlapping variants were dropped, gave +1.58 [+0.55, +2.64] over the same
+  stage-4 adapters.
+- Greedy vLLM output is not bit-stable from session to session: the base scored 71.47 in our first session and 71.66
+  here, and the stage-4 seeds 79.98 / 79.30 / 80.75 there and 79.79 / 79.88 / 80.46 here. Every comparison above is
+  within one session.
 
 ## The reasoning parser
 
@@ -98,11 +128,24 @@ modal run ft/modal_eval.py::main --prep ft.spider_sql.effort_rows --prep-out /ft
 modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-inkling2-mini-spider-lora.yaml --tag inkling-spider-s0 \
   --gpu H200 --memory 120 \
   --post "python /ftcode/ft/engine_adapter.py --adapter /ft/runs/inkling-spider-s0/final --out /ft/runs/inkling-spider-s0/engine-adapter"
+# stage 5: 8 answers per train question from that adapter, then the execution-filtered rows
+modal run ft/modal_eval.py::main --model thinkingmachines/Inkling-2-Mini --revision fcd43a4241eb71e9f56f5f4d4bb125438cc613d9 \
+  --adapter /ft/runs/inkling-spider-s0/engine-adapter --dataset /ft/data/spider_sql/train_prompts.jsonl \
+  --tag inkling-sample-exec --num-samples 8 --temperature 1.0 --save-trajectories   # plus the eval's server flags
+python -m ft.spider_sql.exec_rft --trajectories /ft/runs/inkling-sample-exec/seed0.trajectories.jsonl \
+  --prompts /ft/data/spider_sql/train_prompts.jsonl --sft /ft/data/spider_sql/sft_effort_none.jsonl \
+  --db-dir /ft/data/spider_sql/spider/database --eval /ft/data/spider_sql/eval/spider_dev.jsonl \
+  --per-question 2 --hard-copies 1 --out /ft/data/spider_sql/sft_exec_inkling.jsonl \
+  --report /ft/data/spider_sql/sft_exec_inkling_dedupe_report.json
+modal run ft/modal_eval.py::sft --config ft/spider_sql/sft-inkling2-mini-spider-exec-lora.yaml --tag inkling-exec2-s0 \
+  --gpu H200 --memory 120 \
+  --post "python /ftcode/ft/engine_adapter.py --adapter /ft/runs/inkling-exec2-s0/final --out /ft/runs/inkling-exec2-s0/engine-adapter"
 # then the base and base-plus-adapter evals on vllm/vllm-openai:v0.35.0, each scored by ft/spider_sql/score.py
 ```
 
-Without Modal, the training step is `python scripts/training/sft.py ft/spider_sql/sft-inkling2-mini-spider-lora.yaml
---report_to=none` in the Halo Hopper image, followed by `python ft/engine_adapter.py`. The eval command in
+Without Modal, the final training step is `python scripts/training/sft.py
+ft/spider_sql/sft-inkling2-mini-spider-exec-lora.yaml --report_to=none` in the Halo Hopper image, on the published
+`train/sft_exec_inkling.jsonl`, followed by `python ft/engine_adapter.py`. The eval command in
 `competition/submission.yaml` prepares Spider dev and scores any model a vLLM server serves as `ftmodel`. For ours,
 serve the release with `--enable-lora --lora-target-modules qkvr wo_ud --lora-modules ftmodel=<the downloaded adapter>`,
 `--reasoning-parser inkling` and reasoning effort none, as the manifest's notes give. The command prints the execution
@@ -132,6 +175,8 @@ accuracy on its last line.
   chat, tool use or image input after training, so a regression there is possible.
 - The adapter trained over bf16 experts and is served over the release's NVFP4/MXFP8 experts. Base and tuned are
   served alike, so the comparison holds, but the adapter sees slightly different expert outputs than it trained on.
+- Execution feedback keeps any query that returns the gold rows on its training database, including one that
+  matches them by coincidence there; the gold rows stay in the training set beside them.
 
 ## Platforms used
 
@@ -139,7 +184,11 @@ accuracy on its last line.
   - Spider download, prep, dedupe and the effort rows on a CPU container from `halo:hopper-1.3.0`.
   - vLLM serving for the base and tuned evals on one H100 each, with the tuned model served as the base plus the
     adapter. The eval client and execution scoring ran on CPU.
-  - Three LoRA SFT runs on one H200 each (`halo:hopper-1.3.0`), 51 minutes of training each, followed by the
+  - Three gold-only LoRA SFT runs on one H200 each (`halo:hopper-1.3.0`), 51 minutes of training each, followed by the
+    adapter export.
+  - Sampling 8 answers to each of the 6,929 train questions from the seed-0 gold-only adapter on one H100 (about 20
+    minutes), with the execution filtering on CPU.
+  - Three execution-feedback LoRA SFT runs on one H200 each, about 105 minutes of training each, followed by the
     adapter export.
   - The total cost of these jobs is in the opening section.
   - Images: training on `halo:hopper-1.3.0`, every eval on upstream `vllm/vllm-openai:v0.35.0`. Halo's own vLLM image

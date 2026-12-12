@@ -1,6 +1,6 @@
 {
- "tag": "inkling-base",
- "vllm_serve": "vllm serve thinkingmachines/Inkling-2-Mini --port 8000 --host 0.0.0.0 --api-key *** --max-model-len 8192 --gpu-memory-utilization 0.90 --seed 0 --revision fcd43a4241eb71e9f56f5f4d4bb125438cc613d9 --served-model-name ftmodel --reasoning-parser inkling --default-chat-template-kwargs '{\"reasoning_effort\": \"none\"}' --limit-mm-per-prompt.image 0",
+ "tag": "pe4-inkling-base",
+ "vllm_serve": "vllm serve thinkingmachines/Inkling-2-Mini --port 8000 --host 0.0.0.0 --api-key *** --max-model-len 8192 --gpu-memory-utilization 0.90 --seed 0 --revision fcd43a4241eb71e9f56f5f4d4bb125438cc613d9 --served-model-name ftmodel --reasoning-parser inkling --default-chat-template-kwargs '{\"reasoning_effort\": \"none\"}' --limit-mm-per-prompt.image 0 --lora-target-modules qkvr wo_ud",
  "eval_args": [
   "--env_type",
   "exam_qa",
@@ -36,8 +36,8 @@
    "0": {
     "n": 1034,
     "graded": 1034,
-    "success@1": 0.16634429400386846,
-    "mean_reward": 0.16634429400386846,
+    "success@1": 0.16731141199226304,
+    "mean_reward": 0.16731141199226304,
     "errors": 0
    }
   },
