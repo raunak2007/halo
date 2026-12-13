@@ -6,11 +6,12 @@ Code: https://github.com/raunak2007/halo/tree/work
 
 ## Result
 
-On the reference row, our change speeds up Halo's tokenize stage by **154.85x** under the current reference kit, with token IDs identical to the base commit, bit for bit. Halo now encodes the sample's whole text column in one call to gigatoken, a Rust BPE encoder that Halo already ships as an optional backend, where it used to run the tokenizer once per document through the datasets map. For an audited tokenizer snapshot the bake also skips loading the tokenizer in transformers, and our patched build of gigatoken's extension decodes the Parquet column and builds the encoder on threads while the sample loads. Everything runs on CPU, and all official measurement used Modal's Starter-plan monthly credit only.
+On the reference row, our change speeds up Halo's tokenize stage by **142.75x** under the current reference kit, with token IDs identical to the base commit, bit for bit. Halo now encodes the sample's whole text column in one call to gigatoken, a Rust BPE encoder that Halo already ships as an optional backend, where it used to run the tokenizer once per document through the datasets map. For an audited tokenizer snapshot the bake also skips loading the tokenizer in transformers, and our patched build of gigatoken's extension decodes the Parquet column and builds the encoder on threads while the sample loads. Everything runs on CPU, and all official measurement used Modal's Starter-plan monthly credit only.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
-| submitted: `9e36c04a` vs base `db5cca3f`, Dec 2 kit, clean checkout | 3.04 M | 470.85 M | **154.853x** |
+| submitted: `d2790b38` (the code of `9e36c04a`, one commit on the base, extension in parts) vs base `db5cca3f`, Dec 2 kit, clean clone, no file over 10 MB | 2.37 M | 338.93 M | **142.749x** |
+| the same code before the squash (`9e36c04a`), a faster container | 3.04 M | 470.85 M | 154.853x |
 | the same commit's first official run, ids written as int32 chunks (`9e36c04a`) | 3.07 M | 462.69 M | 150.728x |
 | the Parquet file mapped populated (`8bb14493`) | 2.65 M | 423.98 M | 160.147x |
 | encoder tables, the overlapped write and the mapping released on a thread (`b5bb539f`) | 2.55 M | 367.24 M | 144.157x |
@@ -36,6 +37,8 @@ On the reference row, our change speeds up Halo's tokenize stage by **154.85x** 
 | first version, `encode_batch_fast` only (`cef84fc6`) | 2.62 M | 3.67 M | 1.404x |
 
 The kit's clock covers loading the tokenizer and the sample as well as the tokenize stage. Every run passed the kit's checks on every launch: inputs, batch digests, cold launches and whole launch. Base throughput varies about 15% between Modal containers, so compare speedups within a run. The submitted head is faster than `8bb14493`'s (470.85 M and 462.69 M against 423.98 M text-tokens/s), but both of its runs drew faster bases, so their ratios are lower.
+
+The patched gigatoken extension was over 10 MB. The App's copy of a submission leaves out any file over 10 MB, and without it the bake falls back to the stock gigatoken. It now ships in parts of at most 9 MB, joined in memory at load (`halo/model_loading/file_parts.py`, as on our other opt branches), with the same bytes (sha256 7a565ae5…). The branch is also one commit on its base, so the files it changes stay under 100 MB with history included, and the kit's `interpreter.json` records are left out. The result above was measured on that commit (`d2790b38`) from a clean clone, with no file over 10 MB, in a container slower on both sides than the previous run's (base 2.37 M against 3.04 M text-tokens/s). The same code before the squash measured 154.853x (`earlier-9e36c04a/`) and 150.728x (`earlier-9e36c04a-run1/`).
 
 ## What was slow
 
