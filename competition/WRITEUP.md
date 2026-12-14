@@ -8,14 +8,14 @@ Training data: https://huggingface.co/datasets/raunak2007/nemotron3.5-lightning-
 
 ## What we did and why
 
-Nemotron 3.5 Lightning is built to be fast: a 30B mixture of experts with about 3B parameters active per token, and a
-thinking switch you turn off when latency matters. Turning a question about a database into a SQL query is a job you
-want fast. Out of the box, with thinking off, Lightning's queries return the right rows for 67.4% of Spider dev
-questions. For 41 of them it gives no query at all, only a bare answer such as "USA".
+Nemotron 3.5 Lightning is built for speed. It's a 30B mixture of experts, but only about 3B parameters work on each
+token, and it has a thinking switch you turn off when latency matters. Turning a question about a database into a SQL
+query is a job you want fast. With thinking off, the base model's queries return the right rows for 67.4% of Spider
+dev questions. For 41 of them it doesn't write a query at all. It just gives a bare answer such as "USA".
 
-We trained a LoRA adapter on it with Halo SFT on Spider train, still with thinking off, and measured it only on
-databases that never appear in training. It now gets 72.6% right, and it gives a query every time. In total the work
-used about 3 GPU-hours, for three training runs and the evals, and about $15 of Modal credits.
+We trained a LoRA adapter on it with Halo SFT on Spider train, still with thinking off, and tested it only on
+databases it never saw in training. It now gets 72.6% of questions right, and it gives a query every time. The three
+training runs and the evals took about 3 GPU-hours and about $15 of Modal credits.
 
 ## Method
 
