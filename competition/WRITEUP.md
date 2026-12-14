@@ -8,17 +8,18 @@ Training data: https://huggingface.co/datasets/raunak2007/inkling2-mini-spider-s
 
 ## What we did and why
 
-Inkling-2-Mini is Thinking Machines' looped mixture-of-experts model: 26B parameters, 3.5B active, with its middle 12
-layers run three times per token. We asked it to write one SQLite query for each Spider dev question, at the lowest
-reasoning effort. Out of the box, 71.66% of its queries return the right rows, and it gives no query for 22 questions.
+Inkling-2-Mini is Thinking Machines' looped mixture-of-experts model. It has 26B parameters, 3.5B of them active, and
+it runs its middle 12 layers three times per token. We asked it to write one SQLite query for each Spider dev
+question, at the lowest reasoning effort. The base model gets the right rows for 71.66% of the questions, and for 22
+of them it gives no query at all.
 
-We trained a LoRA adapter for it with Halo on Spider train in two stages, and measured it only on databases that never
-appear in training. The first stage learns from the gold queries. The second lets the model learn from its own
-queries that actually run and return the right rows. It now gets 82.01% right and writes a query every time. Most of
-the gain is better SQL. On the questions the base did answer with SQL, seed 0 goes from 73.22% to 81.62%. The second
+We trained a LoRA adapter for it with Halo on Spider train, in two stages, and tested it only on databases it never
+saw in training. The first stage learns from the gold queries. The second lets the model learn from its own queries,
+the ones that run and return the right rows. It now gets 82.01% right and writes a query every time. Most of the gain
+is better SQL. On the questions the base model did answer with SQL, seed 0 goes from 73.22% to 81.62%. The second
 stage adds 1.97 points over the first stage alone, with a 95% interval of +0.93 to +3.03.
 
-The first stage used about 5 GPU-hours (about $25 of credits); the second added about 5.6 GPU-hours for its three
+The first stage used about 5 GPU-hours, about $25 of credits. The second added about 5.6 GPU-hours for its three
 training runs and the sampling.
 
 ## Method
