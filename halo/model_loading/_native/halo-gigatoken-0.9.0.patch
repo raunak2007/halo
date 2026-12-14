@@ -838,7 +838,21 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_ca
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiece.rs
 --- ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs	2026-12-08 19:29:32
 +++ ./src/bpe/sentencepiece.rs	2026-12-09 01:51:35
-@@ -410,6 +410,48 @@
+@@ -296,6 +296,13 @@
+     /// Bitset over the byte just before a candidate boundary (the last byte
+     /// of some `cross_pieces` pre) for a one-load rejection in the scanner.
+     pub(crate) cross_prev: [u64; 4],
++    /// Halo patch (the byte-pair boundary split; the idea is from Microck's gemma-native encoder): indexed by
++    /// the byte before a position, a bitset over the byte at it, set when a unit may be cut there. Empty when
++    /// the cut is off. Set by `finalize_speed_paths`; see `compute_pair_cut` for the proof.
++    pub(crate) pair_cut: Vec<[u64; 4]>,
++    /// Halo patch: the raw-mode encoding of every 1- and 2-byte ASCII unit, indexed `b` and `128 + 128 * a + b`
++    /// (count, ids); filled with `pair_cut`.
++    pub(crate) tiny_units: Vec<(u8, [TokenId; 2])>,
+ }
+ 
+ /// How many distinct punctuation bytes the unit splitter checks for.
+@@ -410,6 +417,49 @@
      /// Compute the encode fast-path configuration (`word_split`,
      /// `raw_prepend`, `space_init`) from the assembled model. Must be called
      /// once by the loader after all other fields are final.
@@ -881,26 +895,129 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +        self.ascii_init.map(|id| id.map(|t| t.0)).hash(&mut h);
 +        self.added_matcher.as_ref().map(|m| m.patterns_len()).hash(&mut h);
 +        (self.split_bytes, &self.split_safe, &self.cross_pieces, self.cross_prev).hash(&mut h);
++        (&self.pair_cut, self.tiny_units.iter().map(|&(n, ids)| (n, ids[0].0, ids[1].0)).collect::<Vec<_>>()).hash(&mut h);
 +        h.finish()
 +    }
 +
      pub(crate) fn finalize_speed_paths(&mut self) {
          self.space_init = match self.vocab_inv.get(SP_MARK.as_slice()) {
              Some(&id) => vec![id],
-@@ -768,6 +810,12 @@
+@@ -456,6 +506,7 @@
+         };
+ 
+         self.raw_prepend = self.compute_raw_prepend();
++        self.compute_pair_cut();
+ 
+         // Interior byte adjacency across all vocab pieces: splitting a unit
+         // between bytes (x, y) is safe exactly when no piece contains x
+@@ -492,6 +543,93 @@
          }
      }
  
++    /// Halo patch: the byte-pair boundary split (the idea is from Microck's gemma-native encoder). On the raw
++    /// fast path a unit may also be cut between two bytes `x`, `y` (a space read as the ▁ it encodes as) when no
++    /// vocab piece holds `x` immediately before `y`, and `y` starts a char. Proof that per-unit BPE then equals
++    /// the BPE of the whole: every initial symbol is either one char's vocab piece (its bytes are the char's
++    /// text bytes; a raw space's is ▁) or a byte-fallback token; the check below proves that every merge joins
++    /// two non-byte-fallback symbols into the vocab piece whose bytes are theirs concatenated, so byte-fallback
++    /// symbols never merge and every symbol that can take part in a merge spells the text it covers. A merge
++    /// across the cut would make a vocab piece holding `x` before `y`, which no piece does, so no pair across
++    /// the cut is ever a merge, and the ranked merge (lowest rank, then leftmost) of the whole is the two
++    /// halves' merges interleaved. Cuts only land at char starts, so the init per char is unchanged. Added
++    /// tokens are matched before units are formed, and the dummy-prefix ▁ stays on the first unit. If any merge
++    /// fails the check, or the raw path is off, the cut stays off and nothing changes.
++    fn compute_pair_cut(&mut self) {
++        self.pair_cut = Vec::new();
++        self.tiny_units = Vec::new();
++        if self.raw_prepend.is_none() || self.space_init.is_empty() {
++            return;
++        }
++        let mut fallback = rustc_hash::FxHashSet::default();
++        for id in self.byte_fallback_ids.iter().flatten() {
++            fallback.insert(id.0);
++        }
++        for (&key, &(merged, _)) in &self.merges {
++            let (l, r) = ((key >> 32) as u32, key as u32);
++            if fallback.contains(&l) || fallback.contains(&r) {
++                return;
++            }
++            let (Some(lp), Some(rp), Some(mp)) = (
++                self.vocab.get(l as usize),
++                self.vocab.get(r as usize),
++                self.vocab.get(merged.0 as usize),
++            ) else {
++                return;
++            };
++            if mp.len() != lp.len() + rp.len() || mp[..lp.len()] != lp[..] || mp[lp.len()..] != rp[..] {
++                return;
++            }
++        }
++        let mut adjacent = vec![[0u64; 4]; 256];
++        for piece in &self.vocab {
++            for pair in piece.windows(2) {
++                adjacent[pair[0] as usize][(pair[1] >> 6) as usize] |= 1 << (pair[1] & 63);
++            }
++        }
++        let mut cut = vec![[0u64; 4]; 256];
++        for x in 0..256usize {
++            for y in 0..256usize {
++                // Only char starts, and never at a mark (space, or ▁'s 0xE2 lead): marks keep the unit scan's
++                // own rules. A raw space before the cut is read as ▁'s last byte by the scanner.
++                let char_start = !(0x80..0xC0).contains(&y);
++                if char_start && y != b' ' as usize && y != 0xE2 && adjacent[x][y >> 6] & (1 << (y & 63)) == 0 {
++                    cut[x][y >> 6] |= 1 << (y & 63);
++                }
++            }
++        }
++        // The raw-mode encoding of each 1- and 2-byte ASCII unit, by the merge code itself.
++        let mut tiny = Vec::with_capacity(128 + 128 * 128);
++        let mut symbols = Vec::new();
++        let mut put = |model: &Self, text: &[u8], symbols: &mut Vec<TokenId>| {
++            symbols.clear();
++            model.init_symbols(std::str::from_utf8(text).expect("ASCII"), true, symbols);
++            bpe_merge_symbols_ranked(&model.merges, symbols);
++            let mut ids = [TokenId(0); 2];
++            if symbols.len() > 2 {
++                return None;
++            }
++            ids[..symbols.len()].copy_from_slice(symbols);
++            Some((symbols.len() as u8, ids))
++        };
++        for b in 0u8..128 {
++            match put(self, &[b], &mut symbols) {
++                Some(e) => tiny.push(e),
++                None => return,
++            }
++        }
++        for a in 0u8..128 {
++            for b in 0u8..128 {
++                match put(self, &[a, b], &mut symbols) {
++                    Some(e) => tiny.push(e),
++                    None => return, // a space whose ▁ falls back to 3 bytes: keep the cut off
++                }
++            }
++        }
++        self.pair_cut = cut;
++        self.tiny_units = tiny;
++    }
++
+     /// The vocab pieces that can cross a `▁▁▁word`-shaped unit boundary — a
+     /// unit starts at each ▁ following a non-▁ char, so a piece crosses
+     /// exactly when it contains such an interior ▁ — decomposed as
+@@ -766,6 +904,12 @@
+             model: self,
+             state: EncodeState::new(),
+         }
++    }
++
 +    /// Halo patch: an encoder over a state already used with this model (its pretoken cache kept), for a worker
 +    /// that encodes chunk after chunk; [`Encoder::into_state`] gives the state back.
 +    pub fn encoder_with_state(&self, state: EncodeState) -> Encoder<'_> {
 +        Encoder { model: self, state }
-+    }
-+
+     }
+ 
      /// Size of the vocabulary: one greater than the largest token ID,
-     /// including added tokens (IDs with no assigned content count too).
-     pub fn vocab_size(&self) -> usize {
-@@ -941,6 +989,11 @@
+@@ -941,6 +1085,11 @@
  }
  
  impl<'a> Encoder<'a> {
@@ -912,6 +1029,154 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
      /// Encode raw (un-normalized) text with added-token splitting.
      pub fn encode_raw(&mut self, input: &str) -> Vec<TokenId> {
          let mut result = Vec::new();
+@@ -1176,11 +1325,112 @@
+         raw: bool,
+         f: &mut F,
+     ) {
+-        if raw {
++        if raw && !self.pair_cut.is_empty() {
++            self.encode_units_cut(state, bytes, virtual_prefix, f);
++        } else if raw {
+             self.encode_units_impl::<true, F>(state, bytes, virtual_prefix, f);
+         } else {
+             self.encode_units_impl::<false, F>(state, bytes, virtual_prefix, f);
++        }
++    }
++
++    /// Halo patch: `encode_units_impl::<true, _>` with the byte-pair boundary split (see `compute_pair_cut`) in
++    /// place of the punctuation split. The candidates are every byte that is neither an ASCII letter nor a UTF-8
++    /// continuation byte (skipping a candidate only leaves a longer unit, which is always exact); marks keep
++    /// the `SpaceRuns`/`EveryMark` rules, and any other candidate is a cut when `pair_cut` allows its pair.
++    fn encode_units_cut<F: FnMut(&[TokenId])>(
++        &self,
++        state: &mut EncodeState,
++        bytes: &[u8],
++        virtual_prefix: bool,
++        f: &mut F,
++    ) {
++        use std::simd::prelude::*;
++        let every_mark = self.word_split == WordSplit::EveryMark;
++        let mut unit_start = 0usize;
++        let mut last_mark_end = usize::MAX;
++        let mut first_unit = true;
++        let mut block = 0usize;
++        while block < bytes.len() {
++            let mut mask: u32;
++            if block + 32 <= bytes.len() {
++                let v = u8x32::from_slice(&bytes[block..block + 32]);
++                let folded = v | u8x32::splat(0x20);
++                let letter = folded.simd_ge(u8x32::splat(b'a')) & folded.simd_le(u8x32::splat(b'z'));
++                let cont = (v & u8x32::splat(0xC0)).simd_eq(u8x32::splat(0x80));
++                mask = !((letter | cont).to_bitmask() as u32);
++            } else {
++                mask = 0;
++                for (i, &b) in bytes[block..].iter().enumerate() {
++                    if !(b | 0x20).is_ascii_lowercase() && (b & 0xC0) != 0x80 {
++                        mask |= 1 << i;
++                    }
++                }
++            }
++            while mask != 0 {
++                let pos = block + mask.trailing_zeros() as usize;
++                mask &= mask - 1;
++                if pos == unit_start {
++                    if let Some(width) = mark_width(bytes, pos, true) {
++                        last_mark_end = pos + width;
++                    }
++                    continue;
++                }
++                let byte = bytes[pos];
++                if byte == b' ' || byte == 0xE2 {
++                    let Some(width) = mark_width(bytes, pos, true) else {
++                        continue;
++                    };
++                    let boundary = every_mark || pos != last_mark_end;
++                    if boundary && !self.piece_spans_boundary(bytes, pos, width) {
++                        self.emit_unit(state, &bytes[unit_start..pos], virtual_prefix && first_unit, f);
++                        first_unit = false;
++                        unit_start = pos;
++                    }
++                    last_mark_end = pos + width;
++                } else {
++                    let mut prev = bytes[pos - 1];
++                    if prev == b' ' {
++                        prev = SP_MARK[2];
++                    }
++                    let row = &self.pair_cut[prev as usize];
++                    if row[(byte >> 6) as usize] & (1 << (byte & 63)) != 0 {
++                        self.emit_unit(state, &bytes[unit_start..pos], virtual_prefix && first_unit, f);
++                        first_unit = false;
++                        unit_start = pos;
++                    }
++                }
++            }
++            block += 32;
++        }
++        if unit_start < bytes.len() {
++            self.emit_unit(state, &bytes[unit_start..], virtual_prefix && first_unit, f);
++        }
++    }
++
++    /// Halo patch: one raw unit, 1- and 2-byte ASCII units from `tiny_units`, the rest through the cache.
++    #[inline(always)]
++    fn emit_unit<F: FnMut(&[TokenId])>(
++        &self,
++        state: &mut EncodeState,
++        unit: &[u8],
++        virtual_prefix: bool,
++        f: &mut F,
++    ) {
++        if !virtual_prefix {
++            let idx = match *unit {
++                [b] if b < 0x80 => Some(b as usize),
++                [a, b] if (a | b) < 0x80 => Some(128 + 128 * a as usize + b as usize),
++                _ => None,
++            };
++            if let Some(idx) = idx {
++                // SAFETY: `tiny_units` has 128 + 128 * 128 entries whenever `pair_cut` is set.
++                let (n, ids) = unsafe { self.tiny_units.get_unchecked(idx) };
++                f(&ids[..*n as usize]);
++                return;
++            }
+         }
++        self.encode_unit(state, unit, virtual_prefix, true, f);
+     }
+ 
+     /// Walk 32-byte SIMD blocks whose mark-candidate bitmask is drained bit
+@@ -1475,7 +1725,33 @@
+         }
+     }
+ 
++    /// Halo patch: the byte-pair boundary split gives the same ids as the scan without it, on the
++    /// tokenizer.json in HALO_SP_TOKENIZER over the text files listed in HALO_SP_CORPUS (skipped when unset).
+     #[test]
++    fn test_pair_cut_matches_unit_scan() {
++        let (Ok(tok), Ok(corpus)) = (std::env::var("HALO_SP_TOKENIZER"), std::env::var("HALO_SP_CORPUS")) else {
++            eprintln!("Skipping: HALO_SP_TOKENIZER / HALO_SP_CORPUS not set");
++            return;
++        };
++        let cut = crate::load_tokenizer::hf::load_hf_sentencepiece(&tok).unwrap();
++        let mut plain = crate::load_tokenizer::hf::load_hf_sentencepiece(&tok).unwrap();
++        assert!(!cut.pair_cut.is_empty(), "the cut should be on for this model");
++        plain.pair_cut = Vec::new();
++        let (mut ec, mut ep) = (cut.encoder(), plain.encoder());
++        let mut n = 0usize;
++        for path in corpus.split(':') {
++            let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
++            let docs: Vec<&str> = text.split("\n\n").collect();
++            for doc in docs.iter().copied().chain([text.as_str()]) {
++                let (a, b) = (ec.encode_raw(doc), ep.encode_raw(doc));
++                assert!(a == b, "ids differ in {path} on {:?}", &doc[..doc.len().min(200)]);
++                n += a.len();
++            }
++        }
++        eprintln!("pair cut: {n} ids identical");
++    }
++
++    #[test]
+     fn test_collapse_space_runs() {
+         assert_eq!(collapse_space_runs("a  b   c d  ", "▁"), "a▁b▁c d▁");
+         assert_eq!(collapse_space_runs("a \t  b", "▁"), "a \t▁b");
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs ./src/bpe/tiktoken.rs
 --- ../src0/gigatoken-0.9.0/src/bpe/tiktoken.rs	2026-12-08 19:45:00
 +++ ./src/bpe/tiktoken.rs	2026-12-09 01:51:51
@@ -2186,10 +2451,12 @@ diff -ru ../src0/gigatoken-0.9.0/src/lib.rs ./src/lib.rs
 diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/hf.rs
 --- ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs	2026-12-08 19:29:32
 +++ ./src/load_tokenizer/hf.rs	2026-12-09 03:39:57
-@@ -268,6 +268,163 @@
+@@ -266,8 +266,165 @@
+     } else {
+         Ok(HfTokenizer::Bpe(build_bpe(&tj)?))
      }
- }
- 
++}
++
 +/// Halo patch: magic of a SentencePiece snapshot (see [`sentencepiece_snapshot`]).
 +pub const SP_SNAPSHOT_MAGIC: &[u8; 8] = b"HALOSPM1";
 +
@@ -2203,8 +2470,8 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
 +    pre_tokenizer: Option<PreTokenizerJson>,
 +    #[serde(default)]
 +    normalizer: Option<NormalizerJson>,
-+}
-+
+ }
+ 
 +/// Halo patch: the SentencePiece snapshot of a byte_fallback BPE tokenizer.json, which
 +/// [`load_sentencepiece_snapshot`] builds the same model from without parsing the vocab or the merges. All
 +/// little-endian u32 unless said otherwise: `HALOSPM1`; the id count `n`, `n + 1` byte offsets and the ids' bytes
@@ -2420,7 +2687,16 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
  
      let mut model = SentencePieceBPE {
          merges,
-@@ -753,7 +934,8 @@
+@@ -413,6 +594,8 @@
+         split_safe: Vec::new(),
+         cross_pieces: Vec::new(),
+         cross_prev: [0; 4],
++        pair_cut: Vec::new(),
++        tiny_units: Vec::new(),
+     };
+     model.norm_added_tokens = norm_added_tokens
+         .into_iter()
+@@ -753,7 +936,8 @@
          for (id_a, id_b, id_merged) in entries {
              merges.entry((id_a, id_b)).or_insert(id_merged);
          }
@@ -2430,7 +2706,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
      } else {
          let mut merges: bpe::tiktoken::RankedMerges =
              HashMap::with_capacity_and_hasher(entries.len(), FxBuildHasher);
-@@ -762,7 +944,8 @@
+@@ -762,7 +946,8 @@
                  .entry(bpe::ranked_merge_key(id_a, id_b))
                  .or_insert((id_merged, rank as u32));
          }
@@ -2440,7 +2716,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
      };
      tokenizer.set_pretokenizer_type(detect_pretokenizer_type(&tj.pre_tokenizer)?);
      tokenizer.set_normalize_nfc(detect_nfc_normalizer(&tj.normalizer)?);
-@@ -1032,5 +1215,513 @@
+@@ -1032,5 +1217,513 @@
          eprintln!("Encoded {} bytes -> {:?}", text.len(), token_ids);
          let decoded: Vec<u8> = tokenizer.decode(&token_ids).collect();
          assert_eq!(decoded, text);
@@ -2525,7 +2801,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
 +            SNAPSHOT_PRETOK,
 +        );
 +        with_ignore_merges(json, ignore_merges)
-+    }
+     }
 +
 +    const SNAPSHOT_TEXTS: &[&str] = &[
 +        "the hello xyz qqq oll abcdefghijklmnopq <|end|> hell the",
@@ -2952,7 +3228,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
 +        let want = rows(&built, "json-built rows");
 +        assert!(rows(&rebuilt, "snapshot rows") == want, "snapshot rows differ from the json build's");
 +        assert!(rows(&flipped, "merge-seeded rows") == want, "seeding once changed the rows");
-     }
++    }
  }
 diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs ./src/load_tokenizer/tiktoken.rs
 --- ../src0/gigatoken-0.9.0/src/load_tokenizer/tiktoken.rs	2026-12-08 19:45:00
