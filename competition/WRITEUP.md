@@ -6,7 +6,7 @@ Code: https://github.com/raunak2007/halo/tree/opt-gpt-oss
 
 ## Result
 
-On the gpt-oss-20b reference row, our change speeds up Halo's tokenize stage by **120.54x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+Halo's tokenize stage is **120.54x** faster on the gpt-oss-20b reference row with our change, with identical output. The gpt-oss-20b tokenizer takes the same path as Qwen3's, just with gigatoken's o200k pretokenizer scheme in place of qwen2.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
