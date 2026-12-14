@@ -148,7 +148,7 @@ final_review: true
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: []
+trajectories: ["competition/trajectories.tar.gz"]
 builds_on: ["Spider 1.0: Yu et al. 2018, Spider: A Large-Scale Human-Labeled Dataset for Complex and Cross-Domain Semantic Parsing and Text-to-SQL Task, https://arxiv.org/abs/1809.08887 (training and eval data, CC BY-SA 4.0)", "LoRA: Hu et al. 2021, https://arxiv.org/abs/2106.09685 (method; Halo's PEFT path)"]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: "https://huggingface.co/spaces/raunak2007/halo-nemotron-spider-sql"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
