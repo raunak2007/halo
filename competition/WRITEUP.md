@@ -6,9 +6,7 @@ Code: https://github.com/raunak2007/halo/tree/opt-inkling
 
 ## Result
 
-On the Inkling 2 Small reference row, our change speeds up Halo's tokenize stage by **119.63x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
-
-For a packed raw-text bake in a run of one process, Halo now skips the per-row map. It encodes the whole text column in one parallel call to gigatoken, a Rust BPE encoder that Halo already ships as an optional backend. On this row the encoder is built from a prebuilt BPE snapshot that the tokenizer's audit records, so the bake does not load the tokenizer through transformers. All official measurement ran on Modal CPU containers within the Starter-plan monthly credit.
+Halo used to map over the rows one at a time. Now it skips that map and encodes the whole text column in one parallel call to gigatoken, a Rust BPE encoder that Halo already ships as an optional backend. Inkling 2 Small's vocabulary isn't stored in the order our encoder expects, so on this row we build the encoder from a saved snapshot, which also lets us skip loading the tokenizer through transformers. The tokenize stage is **119.63x** faster on the Inkling 2 Small reference row, with identical output. Every official measurement ran on Modal CPU containers, within the Starter plan's monthly credit.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
