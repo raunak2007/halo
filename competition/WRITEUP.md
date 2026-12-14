@@ -6,7 +6,7 @@ Code: https://github.com/raunak2007/halo/tree/opt-mistral
 
 ## Result
 
-On the Mistral Small 4 reference row, our change speeds up Halo's tokenize stage by **106.56x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+Halo's tokenize stage is **106.56x** faster on the Mistral Small 4 reference row with our change, with identical output. Mistral Small 4 puts 1,000 control tokens at ids 0 to 999, where our tokenizer expected its normal vocabulary.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
