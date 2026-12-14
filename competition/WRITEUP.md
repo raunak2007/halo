@@ -9,12 +9,12 @@ Training data: https://huggingface.co/datasets/raunak2007/muse-glimmer-30b-spide
 ## What we did and why
 
 Muse Glimmer is Meta's 30B model for agents that run on local hardware, and querying a database is one of the most
-common things an agent does. Out of the box, at low reasoning strength, Glimmer writes a query for every Spider dev
+common things an agent does. At low reasoning strength, the base model already writes a query for every Spider dev
 question, and 70.79% of those queries return the right rows. We trained a LoRA adapter for it with Halo on Spider
-train, and measured it only on databases that never appear in training. It now gets 79.33% right, still with a query
-for every question, so the gain is in the SQL itself.
+train, and tested it only on databases it never saw in training. It now gets 79.33% right. It was already writing a
+query for every question, so the gain is in the SQL itself.
 
-In total the project used about 3.5 GPU-hours on B200 and H200, about $30 of credits.
+The project used about 3.5 GPU-hours on B200 and H200, about $30 of credits.
 
 ## Method
 
