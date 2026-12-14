@@ -8,11 +8,11 @@ Training data: https://huggingface.co/datasets/raunak2007/ministral3-8b-spider-s
 
 ## What we did and why
 
-People ask questions of databases all day, and an 8B model that can turn a question into a correct SQL query is small
-enough to run next to the data. Out of the box, Ministral 3 8B writes a query for every question we give it, but only
-63.6% of those queries return the right rows. We trained a LoRA adapter on it with Halo SFT on Spider, the standard
-text-to-SQL benchmark, and measured it only on databases that never appear in training. It now gets 77.44% right, the
-mean of 3 training seeds. In total the work used about 2.7 GPU-hours and about $11 of Modal credits.
+People ask questions of databases all day. An 8B model that can turn a question into a correct SQL query is small
+enough to run next to the data. The base Ministral 3 8B writes a query for every question we give it, but only 63.6%
+of those queries return the right rows. We trained a LoRA adapter on it with Halo SFT on Spider, the standard
+text-to-SQL benchmark, and tested it only on databases it never saw in training. It now gets 77.44% right, averaged
+over 3 training seeds. The work took about 2.7 GPU-hours and about $11 of Modal credits.
 
 ## Method
 
