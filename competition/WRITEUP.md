@@ -6,7 +6,7 @@ Code: https://github.com/raunak2007/halo/tree/work
 
 ## Result
 
-On the reference row, our change speeds up Halo's tokenize stage by **142.75x** under the current reference kit, with token IDs identical to the base commit, bit for bit. Halo now encodes the sample's whole text column in one call to gigatoken, a Rust BPE encoder that Halo already ships as an optional backend, where it used to run the tokenizer once per document through the datasets map. For an audited tokenizer snapshot the bake also skips loading the tokenizer in transformers, and our patched build of gigatoken's extension decodes the Parquet column and builds the encoder on threads while the sample loads. Everything runs on CPU, and all official measurement used Modal's Starter-plan monthly credit only.
+Halo used to tokenize one document at a time through the datasets map, which is slow. Now it hands the sample's whole text column to gigatoken in one call. Gigatoken is a Rust BPE encoder that Halo already ships as an optional backend, and we patched its extension to decode the Parquet column and build the encoder on threads while the sample is still loading. With an audited tokenizer snapshot, the bake also skips loading the tokenizer in transformers. That makes the tokenize stage **142.75x** faster on Qwen3-4B, and every token comes out exactly the same as before. The first version was only 1.4x faster. A lot of what came after was stuff we didn't expect to matter, like how long the tokenizer takes to load. Everything runs on CPU, and every official measurement fit inside Modal's Starter plan monthly credit.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
