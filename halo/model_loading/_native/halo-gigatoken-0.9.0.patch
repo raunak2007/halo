@@ -838,7 +838,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_ca
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiece.rs
 --- ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs	2026-12-08 19:29:32
 +++ ./src/bpe/sentencepiece.rs	2026-12-09 01:51:35
-@@ -296,6 +296,13 @@
+@@ -296,8 +296,134 @@
      /// Bitset over the byte just before a candidate boundary (the last byte
      /// of some `cross_pieces` pre) for a one-load rejection in the scanner.
      pub(crate) cross_prev: [u64; 4],
@@ -849,10 +849,131 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +    /// Halo patch: the raw-mode encoding of every 1- and 2-byte ASCII unit, indexed `b` and `128 + 128 * a + b`
 +    /// (count, ids); filled with `pair_cut`.
 +    pub(crate) tiny_units: Vec<(u8, [TokenId; 2])>,
++    /// Halo patch: unit encodings shared by every thread's encoder (see [`SharedUnits`]).
++    pub(crate) shared_units: SharedUnits,
++}
++
++/// log2 of the [`SharedUnits`] table size (entries of 32 bytes).
++const SHARED_BITS: u32 = 22;
++/// Linear probes per lookup or insert before giving up (the table is a cache: a miss only costs a merge).
++const SHARED_PROBES: usize = 8;
++const SHARED_BUSY: u32 = 1;
++const SHARED_READY: u32 = 0x100;
++
++/// One [`SharedUnits`] slot: `state` is 0 (empty), [`SHARED_BUSY`] (being written) or `SHARED_READY | count`;
++/// `key` and `ids` are written once, before the release store that makes the slot ready, and never again.
++#[repr(C, align(32))]
++struct SharedEntry {
++    state: std::sync::atomic::AtomicU32,
++    ids: std::cell::UnsafeCell<[u32; 3]>,
++    key: std::cell::UnsafeCell<u128>,
++}
++
++/// Halo patch: a fixed-size, insert-only table of short-unit encodings (packed key -> up to 3 ids) shared by all
++/// threads that encode with one model, so a unit is merged about once per process rather than once per worker
++/// (the idea is from Microck's gemma-native encoder). A key always encodes to the same ids, so which thread wins
++/// a slot does not matter. Allocated on first use.
++pub struct SharedUnits {
++    table: std::sync::OnceLock<Box<[SharedEntry]>>,
++}
++
++// SAFETY: a slot's `key`/`ids` are written only by the thread that moved its state 0 -> BUSY, and read only after
++// an acquire load sees the release-stored READY state; they are never written again.
++unsafe impl Sync for SharedUnits {}
++
++impl SharedUnits {
++    pub fn new() -> Self {
++        SharedUnits { table: std::sync::OnceLock::new() }
++    }
++
++    fn table(&self) -> &[SharedEntry] {
++        self.table.get_or_init(|| {
++            let n = 1usize << SHARED_BITS;
++            let layout = std::alloc::Layout::array::<SharedEntry>(n).expect("layout");
++            // SAFETY: all-zero bytes are a valid SharedEntry (state 0 = empty); the box owns the n entries.
++            unsafe {
++                let p = std::alloc::alloc_zeroed(layout) as *mut SharedEntry;
++                if p.is_null() {
++                    std::alloc::handle_alloc_error(layout);
++                }
++                Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n))
++            }
++        })
++    }
++
++    #[inline(always)]
++    fn slot(key: u128) -> usize {
++        let folded = (key as u64) ^ ((key >> 64) as u64).rotate_left(29);
++        (folded.wrapping_mul(0xD6E8_FEB8_6659_FD93) >> (64 - SHARED_BITS)) as usize
++    }
++
++    #[inline]
++    fn get(&self, key: u128, out: &mut Vec<TokenId>) -> bool {
++        use std::sync::atomic::Ordering;
++        let table = self.table();
++        let mask = table.len() - 1;
++        let h = Self::slot(key);
++        for i in 0..SHARED_PROBES {
++            let e = &table[(h + i) & mask];
++            let s = e.state.load(Ordering::Acquire);
++            if s == 0 {
++                return false;
++            }
++            // SAFETY: READY was release-stored after `key`/`ids` were written, and they never change after.
++            if s >= SHARED_READY && unsafe { *e.key.get() } == key {
++                let ids = unsafe { *e.ids.get() };
++                out.extend(ids[..(s - SHARED_READY) as usize].iter().map(|&t| TokenId(t)));
++                return true;
++            }
++        }
++        false
++    }
++
++    #[inline]
++    fn put(&self, key: u128, ids: &[TokenId]) {
++        use std::sync::atomic::Ordering;
++        if ids.len() > 3 {
++            return;
++        }
++        let table = self.table();
++        let mask = table.len() - 1;
++        let h = Self::slot(key);
++        for i in 0..SHARED_PROBES {
++            let e = &table[(h + i) & mask];
++            let s = e.state.load(Ordering::Acquire);
++            if s == 0 {
++                if e.state.compare_exchange(0, SHARED_BUSY, Ordering::Acquire, Ordering::Acquire).is_ok() {
++                    let mut v = [0u32; 3];
++                    for (d, t) in v.iter_mut().zip(ids) {
++                        *d = t.0;
++                    }
++                    // SAFETY: this thread owns the slot (state BUSY); no reader touches it until READY.
++                    unsafe {
++                        *e.key.get() = key;
++                        *e.ids.get() = v;
++                    }
++                    e.state.store(SHARED_READY | ids.len() as u32, Ordering::Release);
++                    return;
++                }
++                continue;
++            }
++            if s >= SHARED_READY && unsafe { *e.key.get() } == key {
++                return;
++            }
++        }
++    }
  }
  
++impl Default for SharedUnits {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
  /// How many distinct punctuation bytes the unit splitter checks for.
-@@ -410,6 +417,49 @@
+ pub(crate) const NUM_SPLIT_BYTES: usize = 8;
+ 
+@@ -410,6 +536,49 @@
      /// Compute the encode fast-path configuration (`word_split`,
      /// `raw_prepend`, `space_init`) from the assembled model. Must be called
      /// once by the loader after all other fields are final.
@@ -902,7 +1023,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
      pub(crate) fn finalize_speed_paths(&mut self) {
          self.space_init = match self.vocab_inv.get(SP_MARK.as_slice()) {
              Some(&id) => vec![id],
-@@ -456,6 +506,7 @@
+@@ -456,6 +625,7 @@
          };
  
          self.raw_prepend = self.compute_raw_prepend();
@@ -910,10 +1031,15 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
  
          // Interior byte adjacency across all vocab pieces: splitting a unit
          // between bytes (x, y) is safe exactly when no piece contains x
-@@ -492,6 +543,93 @@
-         }
-     }
- 
+@@ -487,9 +657,96 @@
+                 if safe != [0u64; 4] {
+                     self.split_bytes[slot] = b;
+                     self.split_safe[b as usize] = safe;
++                }
++            }
++        }
++    }
++
 +    /// Halo patch: the byte-pair boundary split (the idea is from Microck's gemma-native encoder). On the raw
 +    /// fast path a unit may also be cut between two bytes `x`, `y` (a space read as the ▁ it encodes as) when no
 +    /// vocab piece holds `x` immediately before `y`, and `y` starts a char. Proof that per-unit BPE then equals
@@ -966,9 +1092,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +                let char_start = !(0x80..0xC0).contains(&y);
 +                if char_start && y != b' ' as usize && y != 0xE2 && adjacent[x][y >> 6] & (1 << (y & 63)) == 0 {
 +                    cut[x][y >> 6] |= 1 << (y & 63);
-+                }
-+            }
-+        }
+                 }
+             }
+         }
 +        // The raw-mode encoding of each 1- and 2-byte ASCII unit, by the merge code itself.
 +        let mut tiny = Vec::with_capacity(128 + 128 * 128);
 +        let mut symbols = Vec::new();
@@ -999,25 +1125,23 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +        }
 +        self.pair_cut = cut;
 +        self.tiny_units = tiny;
-+    }
-+
+     }
+ 
      /// The vocab pieces that can cross a `▁▁▁word`-shaped unit boundary — a
-     /// unit starts at each ▁ following a non-▁ char, so a piece crosses
-     /// exactly when it contains such an interior ▁ — decomposed as
-@@ -766,6 +904,12 @@
-             model: self,
-             state: EncodeState::new(),
+@@ -768,6 +1025,12 @@
          }
-+    }
-+
+     }
+ 
 +    /// Halo patch: an encoder over a state already used with this model (its pretoken cache kept), for a worker
 +    /// that encodes chunk after chunk; [`Encoder::into_state`] gives the state back.
 +    pub fn encoder_with_state(&self, state: EncodeState) -> Encoder<'_> {
 +        Encoder { model: self, state }
-     }
- 
++    }
++
      /// Size of the vocabulary: one greater than the largest token ID,
-@@ -941,6 +1085,11 @@
+     /// including added tokens (IDs with no assigned content count too).
+     pub fn vocab_size(&self) -> usize {
+@@ -941,6 +1204,11 @@
  }
  
  impl<'a> Encoder<'a> {
@@ -1029,7 +1153,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
      /// Encode raw (un-normalized) text with added-token splitting.
      pub fn encode_raw(&mut self, input: &str) -> Vec<TokenId> {
          let mut result = Vec::new();
-@@ -1176,11 +1325,112 @@
+@@ -1176,13 +1444,114 @@
          raw: bool,
          f: &mut F,
      ) {
@@ -1040,9 +1164,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
              self.encode_units_impl::<true, F>(state, bytes, virtual_prefix, f);
          } else {
              self.encode_units_impl::<false, F>(state, bytes, virtual_prefix, f);
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// Halo patch: `encode_units_impl::<true, _>` with the byte-pair boundary split (see `compute_pair_cut`) in
 +    /// place of the punctuation split. The candidates are every byte that is neither an ASCII letter nor a UTF-8
 +    /// continuation byte (skipping a candidate only leaves a longer unit, which is always exact); marks keep
@@ -1138,12 +1262,45 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +                f(&ids[..*n as usize]);
 +                return;
 +            }
-         }
++        }
 +        self.encode_unit(state, unit, virtual_prefix, true, f);
-     }
- 
++    }
++
      /// Walk 32-byte SIMD blocks whose mark-candidate bitmask is drained bit
-@@ -1475,7 +1725,33 @@
+     /// by bit, closing a unit at each qualifying mark. Candidates are dense
+     /// in natural text (~1 per 5 bytes), so the block mask is kept in a
+@@ -1353,16 +1722,22 @@
+             return;
+         }
+ 
+-        // Miss: character init → ranked merge, then record in the arena.
++        // Miss: the shared table (Halo patch), else character init → ranked merge; then record in the arena.
+         state.symbols.clear();
+-        if virtual_prefix {
+-            state.symbols.extend_from_slice(&self.space_init);
++        let shared_key = packed.filter(|&k| raw && k != 0 && !self.pair_cut.is_empty());
++        if !shared_key.is_some_and(|k| self.shared_units.get(k, &mut state.symbols)) {
++            if virtual_prefix {
++                state.symbols.extend_from_slice(&self.space_init);
++            }
++            // SAFETY: units start at mark starts and end at mark starts or the
++            // chunk end, all of which are char boundaries of the original &str.
++            let unit_str = unsafe { std::str::from_utf8_unchecked(unit) };
++            self.init_symbols(unit_str, raw, &mut state.symbols);
++            bpe_merge_symbols_ranked(&self.merges, &mut state.symbols);
++            if let Some(k) = shared_key {
++                self.shared_units.put(k, &state.symbols);
++            }
+         }
+-        // SAFETY: units start at mark starts and end at mark starts or the
+-        // chunk end, all of which are char boundaries of the original &str.
+-        let unit_str = unsafe { std::str::from_utf8_unchecked(unit) };
+-        self.init_symbols(unit_str, raw, &mut state.symbols);
+-        bpe_merge_symbols_ranked(&self.merges, &mut state.symbols);
+ 
+         let offset = state.arena.len() as u32;
+         let len = state.symbols.len() as u32;
+@@ -1475,7 +1850,44 @@
          }
      }
  
@@ -1168,6 +1325,17 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +                let (a, b) = (ec.encode_raw(doc), ep.encode_raw(doc));
 +                assert!(a == b, "ids differ in {path} on {:?}", &doc[..doc.len().min(200)]);
 +                n += a.len();
++            }
++        }
++        // Fresh encoders over the warm shared table: their local misses are answered by other encoders' merges.
++        for path in corpus.split(':') {
++            let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
++            let docs: Vec<&str> = text.split("\n\n").collect();
++            for group in docs.chunks(64) {
++                let mut fresh = cut.encoder();
++                for doc in group {
++                    assert!(fresh.encode_raw(doc) == ep.encode_raw(doc), "shared ids differ in {path}");
++                }
 +            }
 +        }
 +        eprintln!("pair cut: {n} ids identical");
@@ -2687,16 +2855,17 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
  
      let mut model = SentencePieceBPE {
          merges,
-@@ -413,6 +594,8 @@
+@@ -413,6 +594,9 @@
          split_safe: Vec::new(),
          cross_pieces: Vec::new(),
          cross_prev: [0; 4],
 +        pair_cut: Vec::new(),
 +        tiny_units: Vec::new(),
++        shared_units: crate::bpe::sentencepiece::SharedUnits::new(),
      };
      model.norm_added_tokens = norm_added_tokens
          .into_iter()
-@@ -753,7 +936,8 @@
+@@ -753,7 +937,8 @@
          for (id_a, id_b, id_merged) in entries {
              merges.entry((id_a, id_b)).or_insert(id_merged);
          }
@@ -2706,7 +2875,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
      } else {
          let mut merges: bpe::tiktoken::RankedMerges =
              HashMap::with_capacity_and_hasher(entries.len(), FxBuildHasher);
-@@ -762,7 +946,8 @@
+@@ -762,7 +947,8 @@
                  .entry(bpe::ranked_merge_key(id_a, id_b))
                  .or_insert((id_merged, rank as u32));
          }
@@ -2716,7 +2885,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
      };
      tokenizer.set_pretokenizer_type(detect_pretokenizer_type(&tj.pre_tokenizer)?);
      tokenizer.set_normalize_nfc(detect_nfc_normalizer(&tj.normalizer)?);
-@@ -1032,5 +1217,513 @@
+@@ -1032,5 +1218,513 @@
          eprintln!("Encoded {} bytes -> {:?}", text.len(), token_ids);
          let decoded: Vec<u8> = tokenizer.decode(&token_ids).collect();
          assert_eq!(decoded, text);
@@ -2801,7 +2970,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
 +            SNAPSHOT_PRETOK,
 +        );
 +        with_ignore_merges(json, ignore_merges)
-     }
++    }
 +
 +    const SNAPSHOT_TEXTS: &[&str] = &[
 +        "the hello xyz qqq oll abcdefghijklmnopq <|end|> hell the",
@@ -2888,7 +3057,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/load_tokenizer/hf.rs ./src/load_tokenizer/h
 +        assert_eq!(rebuilt.merges.len(), 7);
 +        assert_eq!(rebuilt.merges.get(&(TokenId(116), TokenId(262))), Some(&TokenId(260)));
 +        assert_eq!(rebuilt.merges.get(&(TokenId(261), TokenId(101))), Some(&TokenId(260)));
-+    }
+     }
 +
 +    #[test]
 +    fn a_bpe_snapshot_is_refused_where_an_added_token_gave_a_duplicated_string_a_lower_id() {
