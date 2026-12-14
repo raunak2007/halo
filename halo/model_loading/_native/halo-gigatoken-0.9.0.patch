@@ -838,7 +838,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/pretoken_cache.rs ./src/bpe/pretoken_ca
 diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiece.rs
 --- ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs	2026-12-08 19:29:32
 +++ ./src/bpe/sentencepiece.rs	2026-12-09 01:51:35
-@@ -296,8 +296,134 @@
+@@ -296,6 +296,132 @@
      /// Bitset over the byte just before a candidate boundary (the last byte
      /// of some `cross_pieces` pre) for a one-load rejection in the scanner.
      pub(crate) cross_prev: [u64; 4],
@@ -962,17 +962,15 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +            }
 +        }
 +    }
- }
- 
++}
++
 +impl Default for SharedUnits {
 +    fn default() -> Self {
 +        Self::new()
 +    }
-+}
-+
- /// How many distinct punctuation bytes the unit splitter checks for.
- pub(crate) const NUM_SPLIT_BYTES: usize = 8;
+ }
  
+ /// How many distinct punctuation bytes the unit splitter checks for.
 @@ -410,6 +536,49 @@
      /// Compute the encode fast-path configuration (`word_split`,
      /// `raw_prepend`, `space_init`) from the assembled model. Must be called
@@ -1031,15 +1029,10 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
  
          // Interior byte adjacency across all vocab pieces: splitting a unit
          // between bytes (x, y) is safe exactly when no piece contains x
-@@ -487,9 +657,96 @@
-                 if safe != [0u64; 4] {
-                     self.split_bytes[slot] = b;
-                     self.split_safe[b as usize] = safe;
-+                }
-+            }
-+        }
-+    }
-+
+@@ -492,6 +662,93 @@
+         }
+     }
+ 
 +    /// Halo patch: the byte-pair boundary split (the idea is from Microck's gemma-native encoder). On the raw
 +    /// fast path a unit may also be cut between two bytes `x`, `y` (a space read as the ▁ it encodes as) when no
 +    /// vocab piece holds `x` immediately before `y`, and `y` starts a char. Proof that per-unit BPE then equals
@@ -1092,9 +1085,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +                let char_start = !(0x80..0xC0).contains(&y);
 +                if char_start && y != b' ' as usize && y != 0xE2 && adjacent[x][y >> 6] & (1 << (y & 63)) == 0 {
 +                    cut[x][y >> 6] |= 1 << (y & 63);
-                 }
-             }
-         }
++                }
++            }
++        }
 +        // The raw-mode encoding of each 1- and 2-byte ASCII unit, by the merge code itself.
 +        let mut tiny = Vec::with_capacity(128 + 128 * 128);
 +        let mut symbols = Vec::new();
@@ -1125,23 +1118,82 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +        }
 +        self.pair_cut = cut;
 +        self.tiny_units = tiny;
-     }
- 
++    }
++
      /// The vocab pieces that can cross a `▁▁▁word`-shaped unit boundary — a
-@@ -768,6 +1025,12 @@
+     /// unit starts at each ▁ following a non-▁ char, so a piece crosses
+     /// exactly when it contains such an interior ▁ — decomposed as
+@@ -766,6 +1023,12 @@
+             model: self,
+             state: EncodeState::new(),
          }
-     }
- 
++    }
++
 +    /// Halo patch: an encoder over a state already used with this model (its pretoken cache kept), for a worker
 +    /// that encodes chunk after chunk; [`Encoder::into_state`] gives the state back.
 +    pub fn encoder_with_state(&self, state: EncodeState) -> Encoder<'_> {
 +        Encoder { model: self, state }
-+    }
-+
+     }
+ 
      /// Size of the vocabulary: one greater than the largest token ID,
-     /// including added tokens (IDs with no assigned content count too).
-     pub fn vocab_size(&self) -> usize {
-@@ -941,6 +1204,11 @@
+@@ -850,10 +1113,33 @@
+ /// Per-thread mutable encoding context: the pretoken cache plus scratch
+ /// buffers, mirroring the byte-level BPE path's memoization. Units repeat
+ /// heavily in natural text, so the ranked merge only runs on cache misses.
+-/// log2 of the direct-mapped front-cache size (entries). 2^20 keeps the
+-/// Zipf-hot working set resident despite eviction churn from tail units.
+-const FRONT_BITS: u32 = 20;
++/// log2 of the direct-mapped front-cache size (entries). Halo patch: 2^16 entries of 32 bytes (2 MiB), the ids
++/// held inline, so a hit is one cache line near the core instead of a key, a value and an arena line out of a
++/// 24 MiB table; misses fall to `short` and the shared table.
++const FRONT_BITS: u32 = 16;
+ 
++/// Halo patch: one front-cache entry: a packed key and its (at most 3) ids inline. Key 0 = empty.
++#[derive(Clone, Copy)]
++#[repr(C, align(32))]
++struct FrontEntry {
++    key: u128,
++    ids: [TokenId; 3],
++    len: u32,
++}
++
++impl FrontEntry {
++    const EMPTY: FrontEntry = FrontEntry { key: 0, ids: [TokenId(0); 3], len: 0 };
++
++    #[inline(always)]
++    fn set(&mut self, key: u128, ids: &[TokenId]) {
++        if ids.len() <= 3 {
++            self.key = key;
++            self.ids[..ids.len()].copy_from_slice(ids);
++            self.len = ids.len() as u32;
++        }
++    }
++}
++
+ /// Index of `key` in the front cache: multiplicative hash, top bits.
+ #[inline(always)]
+ fn front_index(key: u128) -> usize {
+@@ -871,8 +1157,7 @@
+     /// (values load on hit). Zipf-hot units resolve here with one compare
+     /// instead of a SwissTable probe into a couple-hundred-MB map. Key 0 =
+     /// empty (packed keys always carry a nonzero length tag).
+-    front_keys: Vec<u128>,
+-    front_vals: Vec<(u32, u32)>,
++    front: Vec<FrontEntry>,
+     /// Cache for units of ≤ 15 key bytes (the overwhelming majority), keyed
+     /// by the same packed `u128` scheme as the byte-level path.
+     short: HashMap<u128, (u32, u32), FxBuildHasher>,
+@@ -888,8 +1173,7 @@
+     pub fn new() -> Self {
+         EncodeState {
+             arena: Vec::new(),
+-            front_keys: vec![0u128; 1 << FRONT_BITS],
+-            front_vals: vec![(0u32, 0u32); 1 << FRONT_BITS],
++            front: vec![FrontEntry::EMPTY; 1 << FRONT_BITS],
+             short: HashMap::with_hasher(FxBuildHasher),
+             long: HashMap::with_hasher(FxBuildHasher),
+             symbols: Vec::new(),
+@@ -941,6 +1225,11 @@
  }
  
  impl<'a> Encoder<'a> {
@@ -1153,7 +1205,7 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
      /// Encode raw (un-normalized) text with added-token splitting.
      pub fn encode_raw(&mut self, input: &str) -> Vec<TokenId> {
          let mut result = Vec::new();
-@@ -1176,13 +1444,114 @@
+@@ -1176,13 +1465,114 @@
          raw: bool,
          f: &mut F,
      ) {
@@ -1164,9 +1216,9 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
              self.encode_units_impl::<true, F>(state, bytes, virtual_prefix, f);
          } else {
              self.encode_units_impl::<false, F>(state, bytes, virtual_prefix, f);
-         }
-     }
- 
++        }
++    }
++
 +    /// Halo patch: `encode_units_impl::<true, _>` with the byte-pair boundary split (see `compute_pair_cut`) in
 +    /// place of the punctuation split. The candidates are every byte that is neither an ASCII letter nor a UTF-8
 +    /// continuation byte (skipping a candidate only leaves a longer unit, which is always exact); marks keep
@@ -1235,12 +1287,12 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
 +                }
 +            }
 +            block += 32;
-+        }
+         }
 +        if unit_start < bytes.len() {
 +            self.emit_unit(state, &bytes[unit_start..], virtual_prefix && first_unit, f);
 +        }
-+    }
-+
+     }
+ 
 +    /// Halo patch: one raw unit, 1- and 2-byte ASCII units from `tiny_units`, the rest through the cache.
 +    #[inline(always)]
 +    fn emit_unit<F: FnMut(&[TokenId])>(
@@ -1269,7 +1321,40 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
      /// Walk 32-byte SIMD blocks whose mark-candidate bitmask is drained bit
      /// by bit, closing a unit at each qualifying mark. Candidates are dense
      /// in natural text (~1 per 5 bytes), so the block mask is kept in a
-@@ -1353,16 +1722,22 @@
+@@ -1326,12 +1716,9 @@
+             front_idx = front_index(key);
+             // SAFETY: the front arrays have 2^FRONT_BITS entries and
+             // `front_index` returns FRONT_BITS bits.
+-            if unsafe { *state.front_keys.get_unchecked(front_idx) } == key {
+-                let (offset, len) = unsafe { *state.front_vals.get_unchecked(front_idx) };
+-                let start = offset as usize;
+-                // SAFETY: entries are recorded right after appending `len`
+-                // tokens at `offset`; `arena` never shrinks.
+-                f(unsafe { state.arena.get_unchecked(start..start + len as usize) });
++            let e = unsafe { state.front.get_unchecked(front_idx) };
++            if e.key == key {
++                f(&e.ids[..e.len as usize]);
+                 return;
+             }
+         }
+@@ -1341,28 +1728,34 @@
+             None => state.long.get(unit).copied(),
+         };
+         if let Some((offset, len)) = cached {
+-            if let Some(key) = packed {
+-                state.front_keys[front_idx] = key;
+-                state.front_vals[front_idx] = (offset, len);
+-            }
+             let start = offset as usize;
+             // SAFETY: every cached (offset, len) was recorded right after
+             // appending those `len` tokens at `offset`, and `arena` never
+             // shrinks, so the range is always in bounds.
+-            f(unsafe { state.arena.get_unchecked(start..start + len as usize) });
++            let ids = unsafe { state.arena.get_unchecked(start..start + len as usize) };
++            if let Some(key) = packed {
++                state.front[front_idx].set(key, ids);
++            }
++            f(ids);
              return;
          }
  
@@ -1300,7 +1385,17 @@ diff -ru ../src0/gigatoken-0.9.0/src/bpe/sentencepiece.rs ./src/bpe/sentencepiec
  
          let offset = state.arena.len() as u32;
          let len = state.symbols.len() as u32;
-@@ -1475,7 +1850,44 @@
+@@ -1370,8 +1763,7 @@
+         match packed {
+             Some(key) => {
+                 state.short.insert(key, (offset, len));
+-                state.front_keys[front_idx] = key;
+-                state.front_vals[front_idx] = (offset, len);
++                state.front[front_idx].set(key, &state.symbols);
+             }
+             None => {
+                 let key: Box<[u8]> = if virtual_prefix {
+@@ -1475,7 +1867,44 @@
          }
      }
  
