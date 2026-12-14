@@ -10,8 +10,8 @@ Training data: https://huggingface.co/datasets/raunak2007/qwen3-1.7b-gsm8k-rft-d
 
 Small models often get a grade-school word problem right on one try and wrong on the next. We took Qwen3-1.7B in its
 fast non-thinking mode and asked whether training on its own correct answers makes it more reliable on problems it
-has never seen. It does: on 5,000 fresh variants of the GSM8K test questions, it answers 78.38% correctly against
-74.60% for the base model.
+has never seen. It does. On 5,000 fresh variants of the GSM8K test questions, it gets 78.38% right, against 74.60%
+for the base model.
 
 ## Method
 
