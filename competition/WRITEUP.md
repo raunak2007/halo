@@ -6,7 +6,7 @@ Code: https://github.com/raunak2007/halo/tree/opt-nemotron
 
 ## Result
 
-On the Nemotron 3.5 Lightning reference row, our change speeds up Halo's tokenize stage by **106.87x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+Halo's tokenize stage is **106.87x** faster on the Nemotron 3.5 Lightning reference row with our change, and every token comes out exactly the same as before. Nemotron's byte tokens sit at ids 1000 to 1255, and stock gigatoken cut each byte's id to 8 bits when it rebuilt the merges, so none of them could fire until we patched that.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
