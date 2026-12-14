@@ -6,7 +6,7 @@ Code: https://github.com/raunak2007/halo/tree/opt-meta
 
 ## Result
 
-On the Muse Glimmer 30B reference row, our change speeds up Halo's tokenize stage by **133.65x** under the current reference kit, with token IDs identical to the base commit, bit for bit.
+Halo's tokenize stage is **133.65x** faster on the Muse Glimmer 30B reference row with our change, and the tokens don't change. Muse Glimmer has 2,048 special tokens, and adding them one at a time took 1.43 s of a 1.5 s build, so our build adds them in one call.
 
 | run | base, text-tokens/s (median of 3) | this change, text-tokens/s (median of 3) | speedup |
 |---|---|---|---|
