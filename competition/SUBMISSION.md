@@ -17,7 +17,7 @@ update this file in the same commit as the manifest, and state no number here th
 
 <!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
 
-On the opt-gemma reference row this change makes Halo's tokenize stage 73.55x faster, on CPU alone. Token IDs, row boundaries and order are unchanged: the kit's batch digests match the base commit.
+On the opt-gemma reference row this change makes Halo's tokenize stage 80.73x faster, on CPU alone. Token IDs, row boundaries and order are unchanged: the kit's batch digests match the base commit.
 
 A packed raw-text bake used to run a per-row map: one `__call__` per document, then a filter pass that copied every row back to Python to drop the empty ones. Now a stock fast tokenizer encodes through gigatoken's Rust encoder whenever gigatoken gives the ids `__call__` gives on every equivalence probe (`halo/model_loading/tokenizer_backend.py`). gigatoken is Halo's own optional extra and is installed in the image. For a run of one process, `halo/data/preprocessed/native_text_bake.py` then skips `datasets`' map altogether. The text column's Arrow buffers go to one `encode_batch` call on gigatoken's thread pool, and each document's ids and EOS are assembled into Arrow arrays on one thread per CPU. Forked map workers each started gigatoken with an empty cache and redid the same merges, so one call whose threads share their caches encodes the sample about 2x faster.
 
